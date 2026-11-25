@@ -25,15 +25,24 @@ case "$backend" in
         export PYTHONPATH="$code/perf-deps/dlrl-math-verify-0.8.0${PYTHONPATH:+:$PYTHONPATH}"
         evaluator=(python3 "$code/eval_math_sglang.py" --tp "$tp")
         ;;
-    ascend)
+    ascend|hygon)
         python=${DLRL_PYTHON:-python3}
-        evaluator=("$python" "$code/eval_math.py" --device npu --tensor-parallel-size "$tp"
-            --benchmark GSM8K-test --memory-fraction "${DLRL_ASCEND_MEMORY:-0.55}")
-        if [[ ${DLRL_ASCEND_GRAPH:-0} != 1 ]]; then evaluator+=(--enforce-eager); fi
+        if [[ "$backend" == ascend ]]; then
+            device=npu
+            memory=${DLRL_ASCEND_MEMORY:-0.55}
+            graph=${DLRL_ASCEND_GRAPH:-0}
+        else
+            device=dcu
+            memory=${DLRL_HYGON_MEMORY:-0.55}
+            graph=${DLRL_HYGON_GRAPH:-0}
+        fi
+        evaluator=("$python" "$code/eval_math.py" --device "$device" --tensor-parallel-size "$tp"
+            --benchmark GSM8K-test --memory-fraction "$memory")
+        if [[ "$graph" != 1 ]]; then evaluator+=(--enforce-eager); fi
         ;;
     *) exit 2 ;;
 esac
-if [[ "$backend" == ascend ]]; then
+if [[ "$backend" == ascend || "$backend" == hygon ]]; then
     "$python" - "$subset" <<'PY'
 import hashlib
 import json

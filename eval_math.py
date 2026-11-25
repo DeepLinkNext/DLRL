@@ -42,7 +42,7 @@ def main():
     parser.add_argument("--model", required=True)
     parser.add_argument("--tokenizer")
     parser.add_argument("--family", choices=["qwen", "intern", "glm", "gpt-oss", "gemma"], default="qwen")
-    parser.add_argument("--device", choices=["cuda", "npu"], default="cuda")
+    parser.add_argument("--device", choices=["cuda", "npu", "dcu"], default="cuda")
     parser.add_argument("--memory-fraction", type=float, default=0.85)
     parser.add_argument("--tensor-parallel-size", type=int, default=1)
     parser.add_argument("--data", type=Path, required=True)
@@ -67,6 +67,14 @@ def main():
         if not torch.npu.is_available() or torch.npu.device_count() < args.tensor_parallel_size:
             raise RuntimeError("Insufficient visible Ascend devices for the requested tensor parallel size")
         device_name = torch.npu.get_device_name(0)
+        engine_kwargs = {}
+    elif args.device == "dcu":
+        from vllm.platforms import current_platform
+
+        if (torch.version.hip is None or not current_platform.is_rocm()
+                or torch.cuda.device_count() < args.tensor_parallel_size):
+            raise RuntimeError("BW1000 evaluation requires enough visible DCUs and the vLLM-DAS platform")
+        device_name = torch.cuda.get_device_name()
         engine_kwargs = {}
     elif not torch.cuda.is_available() or torch.cuda.get_device_capability() != (9, 0):
         raise RuntimeError("This baseline requires an NVIDIA Hopper GPU")
