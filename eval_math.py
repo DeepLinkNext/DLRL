@@ -83,7 +83,7 @@ def main():
         engine_kwargs = {"additional_config": {"gdn_prefill_backend": "triton"}}
     if args.gsm8k_subset:
         rows = pq.read_table(args.gsm8k_subset).to_pylist()
-        assert len(rows) == 64
+        assert len(rows) in (16, 64)
         datasets = {"GSM8K-test": rows}
     else:
         datasets = benchmarks(args.data)

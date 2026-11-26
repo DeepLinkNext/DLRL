@@ -28,7 +28,7 @@ def evaluate(args):
     args.out.mkdir(parents=True, exist_ok=True)
     if args.gsm8k_subset:
         rows = pq.read_table(args.gsm8k_subset).to_pylist()
-        assert len(rows) == 64
+        assert len(rows) in (16, 64)
         datasets = {"GSM8K-test": rows}
     else:
         datasets = {

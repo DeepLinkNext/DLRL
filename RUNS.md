@@ -368,3 +368,148 @@ REINFORCE++ 的复算使用其原作业独立生成的初评。32 卡两步 GRPO
 | 对已有 8 步 Gemma 4 DAPO 权重的 64 题复评 | `29481877` |
 
 slime 使用 NumPy 1.26.4、PyArrow 20.0.0、pandas 2.2.3 和 datasets 4.0.0 的隔离依赖组合，已在 CPU 预检实际加载全部 128 条训练记录。配对生成成功后才能提交新的 DPO 训练。新增训练作业优先导出最终权重，随后用一次独立的 64 题评测对比初始与最终权重。
+
+## 11-26 短跑更新与复评
+
+| 固定 128 题训练 | 实际更新 | 32 题训练开发集 | 固定 64 题复评 |
+|---|---:|---:|---|
+| Qwen3.5-4B · verl GRPO | 4/4，26:24 | 28/32 → 29/32 | 已提交 `38676752` |
+| Qwen3.5-4B · verl REINFORCE++ Baseline | 4/4，26:02 | 25/32 → 28/32 | 已提交 `f321f` |
+| Intern-S1-mini · verl GRPO | 4/4，35:59 | 32/32 → 31/32 | 已提交恢复导出和复评 `88097097`，在临时视图保留原断点的 `fsdp_config.json` |
+| Gemma 4 E2B IT · NeMo RL DAPO | 0 次确认更新。运行中动态分组筛选未得到奖励有差异的组，未产出 checkpoint | — | 固定训练子集版待训练成功。旧训练权重的同 64 题复评 `29481877` 仍排队 |
+| GLM-4.7-Flash · slime GRPO | `48770352` 为 `Stopped`。rollout 初始化日志报 Transformers 后端不支持 `mla_kv_a_proj` | — | 待权重 |
+| Intern-S2-Preview · slime GRPO | rollout 编译缺 cuBLAS 头文件。已补现有头文件路径，复用已转换参考权重提交 `52289592` | — | 待权重 |
+| gpt-oss-20b · verl GRPO | rollout 缺 Harmony 词表。词表 SHA-256 和离线加载已验证，重试 `50981444` | — | 待权重 |
+| Qwen3.5-4B · NeMo RL DPO | 固定训练子集偏好对生成 `27097428` 尚未调度 | — | 待训练 |
+
+32 题开发集为训练期间单次生成判分。各作业按自身 step 0 对照，留出 test 使用固定 64 题、每题 8 次的独立训前训后评测。
+
+11-26 10:22 核验三条 64 题复评均为 `Succeeded`，各自产出 512 条训前和 512 条训后判分记录。训练卡时按 8 张 H200 乘训练循环耗时计算。
+
+| 组合 | 训前 | 训后 | 增益（百分点） | H200 训练卡时 |
+|---|---:|---:|---:|---:|
+| Qwen3.5-4B · verl GRPO | 463/512（90.43%） | 466/512（91.02%） | +0.59 | 3.52 |
+| Qwen3.5-4B · verl REINFORCE++ Baseline | 462/512（90.23%） | 471/512（91.99%） | +1.76 | 3.47 |
+| Intern-S1-mini · verl GRPO | 479/512（93.55%） | 476/512（92.97%） | −0.59 | 4.80 |
+
+GPT-OSS 重试 `50981444` 在 10:22 仍为 `Running`，00:15:39 后未见新进度，末尾出现 FlashInfer `SymmDeviceMemory` 清理异常。未见首步更新日志或训练断点。Intern-S2 重试 `52289592` 为 `Failed`，SGLang 启动阶段 FlashInfer 编译缺 `curand_kernel.h`，链接找不到 `-lcudart`，未进入参数更新。
+
+10:30 新核验，固定训练子集的 DPO 候选生成 `27097428` 已成功，128 道候选仅产出 3 对合格偏好，低于当前训练脚本的 8 对下限。固定训练子集的 DPO 尚未启动。Gemma 4 旧 DAPO-Math 训练的 8 次更新和最终 checkpoint 均已验证。该 checkpoint 的固定 64 题复评 `29481877` 已完成，训前 468/512（91.41%），训后 466/512（91.02%），变化 −0.39 个百分点。
+
+## H200 小样本覆盖矩阵
+
+覆盖目标为 6 个模型 × 4 种算法，共 24 个组合。每个组合选一个可用框架，实际完成参数更新、导出最终权重，并在同一固定 64 道 GSM8K 留出题上完成训前训后复评，即完成该格。在线方法从固定 128 道训练题起跑，DPO 离线对照使用从同一训练池生成的偏好对。REINFORCE++ 的实验设置采用 Baseline 变体。
+
+| 模型 | GRPO | REINFORCE++ | DAPO | DPO（离线） |
+|---|---|---|---|---|
+| Qwen3.5-4B | 完成 · verl，+0.59 pp | 完成 · verl，+1.76 pp | 待启动 | 配对完成 3 对，训练待启动 |
+| Intern-S1-mini | 完成 · verl，−0.59 pp | 待启动 | 待启动 | 待启动 |
+| Intern-S2-Preview | slime 初始化失败 | 待启动 | 待启动 | 待启动 |
+| Gemma 4 E2B IT | 待启动 | 待启动 | NeMo RL 动态筛选未产生可用组 | 待启动 |
+| GLM-4.7-Flash | slime 作业停止 | 待启动 | 待启动 | 待启动 |
+| gpt-oss-20b | verl 重试待确认首步更新 | 待启动 | 待启动 | 待启动 |
+
+当前已核验 3 格完成，5 格已有作业或数据准备但尚未完成，16 格待启动。
+
+## H200 矩阵，2 步训练和 16 题配对评测（2026-11-26）
+
+在浦江 `agentp` 为每个基模和算法提交一条作业。下表是 RJob 名称去掉共同前缀 `dlrl-h200-s2-` 后的部分。在线算法每条申请 8 张 H200，DPO 每条申请 4 张 H200。旧作业继续原计划。
+
+| 基模 | GRPO | REINFORCE++ | DAPO | DPO（离线对照） |
+| --- | --- | --- | --- | --- |
+| Qwen3.5-4B | verl · `qwen-grpo-44454736` | verl · `qwen-rpp-46105798` | NeMo RL · `qwen35-4b-dapo-98808805` | NeMo RL · `qwen35-4b-dpo-23659772` |
+| Intern-S1-mini | verl · `intern-s1-grpo-47509381` | verl · `intern-s1-rpp-49012881` | NeMo RL · `intern-s1-mini-dapo-659922` | NeMo RL · `intern-s1-mini-dpo-24966947` |
+| Intern-S2-Preview | slime · `intern-s2-grpo-27232358` | slime · `intern-s2-rpp-28828097` | slime · `intern-s2-dapo-30789372` | NeMo RL · `intern-s2-preview-dpo-30588277` |
+| Gemma 4 E2B IT | NeMo RL · `gemma4-e2b-it-grpo-95999246` | NeMo RL · `gemma4-e2b-it-rpp-97502430` | NeMo RL · `gemma4-e2b-it-dapo-94351517` | NeMo RL · `gemma4-e2b-it-dpo-26293252` |
+| gpt-oss-20b | verl · `gpt-oss-grpo-r2-66042089` | verl · `gpt-oss-rpp-r2-67355567` | NeMo RL · `gpt-oss-20b-dapo-1882141` | NeMo RL · `gpt-oss-20b-dpo-27650785` |
+| GLM-4.7-Flash | verl · `glm-grpo-r2-68999964` | verl · `glm-rpp-r2-70412544` | NeMo RL · `glm47-flash-dapo-3109612` | NeMo RL · `glm47-flash-dpo-29003257` |
+
+- 在线训练共用固定 GSM8K train 128 题池，评测使用从 GSM8K test 均匀无放回抽样的 16 题（seed 428）。每个权重对同一题采样 8 次，最多生成 8,192 token。每侧分数的分母为 128 个回答。
+- REINFORCE++ 使用按同一 prompt 的平均奖励做基线、在有效响应 token 上做全局归一化的 Baseline 变体。DPO 使用相同训练问题构造受控偏好对，chosen 为官方解题过程和正确数值，rejected 只把最后数值改为正确值加 1。DPO 每步 4 对。
+- 日志保留框架原生的逐步 loss。每个优化步骤抽取首个训练前向中的一个 token，保存温度缩放和 softmax 前的词表 logits。slime 按 TP rank 保存分片。不同算法的 loss 不能直接按数值排名。
+- 产物位于浦江共享的 `/mnt/shared-storage-user/gpfs1-agent-rl/jitao/ckpts/DLRL/<model>/math/` 下。每组合分别写入 `trainer.log`、`training-logits/`、`gsm8k-subset-v1/comparison.json`。训练配置至多维护一个续训 checkpoint，配对评测成功后移除优化器续训状态，保留最终权重。
+- 以上为提交记录。更新进度、评测结果与卡时以作业日志和实际产物为准。
+
+首批 gpt-oss-20b、GLM-4.7-Flash 的四条 verl 作业因启动脚本缺执行位在进入训练前失败。已用显式 Bash 入口重提，表格采用重提作业 ID。
+
+10:47 复核当前 24 条有效 RJob，4 条 Running（Qwen3.5-4B 和 Intern-S1-mini 的 GRPO、REINFORCE++，共 32 张 H200），20 条 Inqueue。4 条运行作业已到首轮 rollout 准备阶段，尚无已确认的参数更新和配对评测分数。已复核 128/32/16 的固定数据文件哈希，逐步 logits 序列化通过 CPU 样例校验。
+
+该矩阵的逐步 loss、logits、配对分数与实际卡时见 [H200-2STEP16.md](H200-2STEP16.md)。
+
+### 2026-11-26 11:22 重试
+
+七条 NeMo RL 在线作业在导入时错误地把 logits 插桩目录识别为工程根目录。已让插桩继续引用固定版工程的 `pyproject.toml` 和 `uv.lock`，保留首试日志后重提。三条 Intern-S2 的 Megatron worker 已隔离到 NumPy 1.26.4，SGLang 继续使用原 rollout 环境。重试沿用同样的分区、卡数、权重和超参数。
+
+| 模型 | 算法 | 当前重试作业（共同前缀 `dlrl-h200-s2-`） |
+| --- | --- | --- |
+| Gemma 4 E2B IT | GRPO | `gemma4-e2b-it-grpo-r2-59515888` |
+| Gemma 4 E2B IT | REINFORCE++ | `gemma4-e2b-it-rpp-r2-61652775` |
+| Gemma 4 E2B IT | DAPO | `gemma4-e2b-it-dapo-r2-63369405` |
+| Qwen3.5-4B | DAPO | `qwen35-4b-dapo-r2-65310361` |
+| Intern-S1-mini | DAPO | `intern-s1-mini-dapo-r2-67435510` |
+| gpt-oss-20b | DAPO | `gpt-oss-20b-dapo-r2-69085476` |
+| GLM-4.7-Flash | DAPO | `glm47-flash-dapo-r2-71177440` |
+| Intern-S2-Preview | GRPO | `intern-s2-grpo-r2-38260353` |
+| Intern-S2-Preview | REINFORCE++ | `intern-s2-rpp-r2-40039423` |
+| Intern-S2-Preview | DAPO | `intern-s2-dapo-r2-41522647` |
+
+gpt-oss-20b 第二次启动已到 rollout 请求，Transformers 返回了带字典字段的模板结果，verl 将字段名传给 vLLM 的 token ID 校验。GPT-OSS 家族显式使用 `return_dict=false` 后重提。GRPO `dlrl-h200-s2-gpt-oss-grpo-r3-55402808` 接替 `66042089`，REINFORCE++ `dlrl-h200-s2-gpt-oss-rpp-r3-56874608` 接替 `67355567`。
+
+11:44 Gemma 两个非 DAPO 组合的第二次启动通过工程导入，在 loss 初始化发现 DAPO 配方残留的 TIS 与已关闭的重要性采样冲突。两处 TIS 字段恢复 GRPO 默认空值并重提。GRPO 当前 `dlrl-h200-s2-gemma4-e2b-it-grpo-r3-86118500`，REINFORCE++ 当前 `dlrl-h200-s2-gemma4-e2b-it-rpp-r3-88373758`。Gemma DAPO 已进入 rollout 初始化，保留官方配方的 TIS。
+
+11:46 Gemma DAPO 的 AutoModel 初始化暴露单恒定调度器列表缺少 `milestones` 字段。补空列表保持学习率恒定，并将 NeMo 训练进程的启动目录指向项目插桩，以便 Ray worker 正确加载 logits 记录代码。修复后重提 `dlrl-h200-s2-gemma4-e2b-it-dapo-r3-15253298`。
+
+11:48 Intern-S1-mini 的 NeMo DAPO 在 vLLM 多模态处理器处失败，GSM8K 用纯文本加载重提 `dlrl-h200-s2-intern-s1-mini-dapo-r3-31693386`。11:50 Intern-S2 DAPO 的 reward 包装需读取评分字段，修复并重提 `dlrl-h200-s2-intern-s2-dapo-r3-42533029`。
+
+Intern-S2 GRPO 和 REINFORCE++ 的两步训练、TP logits 分片和最终权重均已落盘。配对评测的 pyarrow 依赖需要 NumPy 2，单独修复评测环境后，复用已有权重从评测阶段恢复，分别为 `dlrl-h200-s2-intern-s2-grpo-eval-78062796` 和 `dlrl-h200-s2-intern-s2-rpp-eval-81149791`。训练作业保留一份续训 checkpoint，评测作业将在完整写出配对结果后清理。
+
+11:53 Qwen DAPO 第二次作业已读入修复前的调度器配置，随后在同一 `milestones` 问题失败。以已修复的配置重提 `dlrl-h200-s2-qwen35-4b-dapo-r3-7809400`。
+
+### 12:12–12:14 重试
+
+- 经用户授权，GLM 的两条 verl 作业在 rollout 通信初始化长时间无进度后停止。确认旧副本退出并保留日志后，rollout 改 TP1，显存利用率上限调至 0.60。GRPO 重提 `dlrl-h200-s2-glm-grpo-r3-80496746`，REINFORCE++ 重提 `dlrl-h200-s2-glm-rpp-r3-81960069`。
+- GPT-OSS 两条 verl 进入 rollout 后，eager attention 在长序列上单次申请 40.50 GiB 导致 OOM。两条仅缩短训练生成上限至 8,192 token，分别为 `dlrl-h200-s2-gpt-oss-grpo-r4-48257045` 与 `dlrl-h200-s2-gpt-oss-rpp-r4-49747347`。配对评测口径保持 8,192 token。
+- GPT-OSS、GLM、Gemma 的 NeMo DAPO 在每个 epoch 都未凑齐 32 个混合奖励组，实际更新为零。重试保留动态采样，降低到每步 8 题、每题 8 次生成。GPT-OSS `dlrl-h200-s2-gpt-oss-20b-dapo-r3-56724714`，GLM `dlrl-h200-s2-glm47-flash-dapo-r3-83337400`，Gemma `dlrl-h200-s2-gemma4-e2b-it-dapo-r4-45500688`。
+- Gemma 的 GRPO、REINFORCE++ 和 Intern-S1-mini 的 DAPO 均在 NeMo 产出两步 loss 和 step_2 完整断点，但 logits 挂钩在 Ray 包装类定义后才安装，未生效。按原训练配置改为在类定义前装入记录装饰器，另建输出目录保留前次权重，再重试 `dlrl-h200-s2-gemma4-e2b-it-grpo-r4-42344939`、`dlrl-h200-s2-gemma4-e2b-it-rpp-r4-43794427`、`dlrl-h200-s2-intern-s1-mini-dapo-r4-46738299`。
+
+12:25 Intern-S2 的两条复评通过 NumPy/pyarrow 预检并加载权重，后续 FlashInfer 编译使用了镜像中不存在的默认 CUDA 编译器。用已经验证的 Conda CUDA 12.9 工具链重新提交仅评测任务：GRPO `dlrl-h200-s2-intern-s2-grpo-eval-r2-27924999`，REINFORCE++ `dlrl-h200-s2-intern-s2-rpp-eval-r2-29254929`。同一修复也用于随后 Intern-S2 DAPO 的复评入口。
+
+用户随后确认 logits 可缺省。三条仅为补 logits 而排队的重试均改为复用原 step_2 合并权重做配对评测，作业 ID 和已有排队位置保留。对应 Gemma GRPO `42344939`、Gemma REINFORCE++ `43794427`、Intern-S1 DAPO `46738299`，分别沿用原两步 loss。已抽查的框架日志没有单列答案 token 交叉熵。
+
+### 12:31 逐步 CE 和 logits
+
+按最新要求补齐每步的原始 logits 和 token 交叉熵。CE 为温度 1.0、未做 top-p 筛选的策略分布对目标回答 token 的平均负对数概率。在线训练按有效 rollout 回答 token 加权，DPO 按 chosen 回答 token 加权。CE 独立测量，不参与反向传播。逐步产物为 `training-ce/step-1.json` 和 `training-ce/step-2.json`，包含 CE、NLL 总和和有效 token 数。每步 logits 仍保存一个训练 token 的完整原始词表分数。
+
+verl、NeMo RL 和 slime 的隔离源码均已加上记录器。CPU 的掩码 CE 样例与 PyTorch `cross_entropy` 对齐。17 个未启动的组已启用该记录，包括原先改成仅评测的 Gemma GRPO、Gemma REINFORCE++ 和 Intern-S1 DAPO，恢复独立目录的两步训练。已完成更新的 7 个组合使用新目录重跑采集。此前结果保留，不能与重跑的 CE 拼接。
+
+| 基模 | 算法 | CE 重跑作业 |
+| --- | --- | --- |
+| Qwen3.5-4B | GRPO | `dlrl-h200-s2-qwen-grpo-ce-938598` |
+| Qwen3.5-4B | REINFORCE++ | `dlrl-h200-s2-qwen-rpp-ce-2395926` |
+| Intern-S1-mini | GRPO | `dlrl-h200-s2-intern-s1-grpo-ce-3856193` |
+| Intern-S1-mini | REINFORCE++ | `dlrl-h200-s2-intern-s1-rpp-ce-5279733` |
+| Intern-S2-Preview | GRPO | `dlrl-h200-s2-intern-s2-grpo-ce-6807394` |
+| Intern-S2-Preview | REINFORCE++ | `dlrl-h200-s2-intern-s2-rpp-ce-8053354` |
+| Intern-S2-Preview | DAPO | `dlrl-h200-s2-intern-s2-dapo-ce-39460568` |
+
+Intern-S2 原 DAPO 尝试已完成两步更新，原始 loss 为 0.18873381、0.21046345，两个步骤各有两个 logits 分片。CE 重跑保留该尝试及其评测。
+
+12:34 原 Intern-S2 GRPO 的复评还需要与训练环境一致的 cuDNN 动态库路径。验证库文件后在评测入口补齐，并提 `dlrl-h200-s2-intern-s2-grpo-eval-r3-48156686`。该修复也供排队中的 Intern-S2 复评和 CE 训练收尾使用。
+
+12:41 Qwen DAPO 第三次运行通过调度器和 AutoModel 初始化，旧权重同步路径在 vLLM 合并线性层报错。按框架配置改用 vLLM 原生 reload API，保持记录和训练口径，重提 `dlrl-h200-s2-qwen35-4b-dapo-r4-79991163`。
+
+12:42 原 Intern-S2 DAPO 已完成配对评测，正确数 120/128 → 119/128（−0.78 pp）。端到端 43:45，耗费 5.83 H200 卡时。最终权重保留，续训目录已清理。CE 重跑独立。
+
+12:45 GPT-OSS DAPO 在 8 题动态采样口径进入 AutoModel 前向，DeepEP dispatcher 未初始化专家字段。按该版本支持的 Torch dispatcher 配置重提 `dlrl-h200-s2-gpt-oss-20b-dapo-r4-35166118`，保留两步 CE、logits 和 16 题评测。
+
+12:52–12:55，GLM verl 的 TP1 作业成功绕过通讯初始化问题，接着在 rollout 权重同步发现 Transformers 保存的是合并后的专家参数，vLLM 接口要求按专家拆分。依据两方的实际张量布局做惰性拆分，重提 GRPO `dlrl-h200-s2-glm-grpo-r4-66091422` 和 REINFORCE++ `dlrl-h200-s2-glm-rpp-r4-51982028`。GLM NeMo DAPO 遇到了与 GPT-OSS 相同的 DeepEP 初始化问题，改用 Torch dispatcher 重提 `dlrl-h200-s2-glm47-flash-dapo-r4-37466865`。
+
+12:58，Gemma GRPO `42344939` 和 REINFORCE++ `43794427` 的 GPU 运行均写出逐步 CE 与两步 logits。GRPO 每步 CE 为 0.092514、0.083325 nat/token，REINFORCE++ 为 0.090438、0.079402 nat/token。各步有效 token 数与最终结果见 [H200-2STEP16.md](H200-2STEP16.md)。
+
+13:01 复查 Intern-S2 原 GRPO、REINFORCE++ 均完成补评，正确数分别为 120/128 → 120/128（0.00 pp）和 120/128 → 118/128（−1.56 pp）。分别使用 37:25、38:46 的非排队运行时间，3.91、3.99 H200 卡时，包含 8 卡训练与成功的 2 卡补评。两条均保留最终权重并清除续训目录。
+
+13:03，Gemma 两条 CE 训练已完成两步并通过 logits 与 CE 文件核验。训前评测写出，训练后合并模型缺少基座的 `processor_config.json`，vLLM 加载失败。评测入口补齐该非权重文件后，仅续跑训后评测：GRPO `dlrl-h200-s2-gemma4-e2b-it-grpo-ce-eval-27719505`、REINFORCE++ `dlrl-h200-s2-gemma4-e2b-it-rpp-ce-eval-29243912`，各 1 张 H200。
+
+13:06，Gemma DAPO `45500688` 的两步 CE 为 0.088269、0.130321 nat/token，两步 RL loss 为 0.0486、−0.0830。Intern-S1-mini DAPO `46738299` 的两步 CE 为 0.327128、0.320899 nat/token，两步 RL loss 为 0.0883、0.1021。两条均写出两步 logits 和 step_2 checkpoint。
+
+13:10 Intern-S1-mini DAPO 的 CE 跑次已完成，120/128 → 120/128（0.00 pp），两训练步日志合计 3:31，16 题配对评测 3:17，端到端 11:16，约 1.50 H200 卡时。在本批完整结果中首次满足 30 分钟。最终权重已验证，续训优化器已清理。Gemma DAPO 复评补齐 processor 和 tokenizer 文件后用 1 张 H200 续跑 Eval `dlrl-h200-s2-gemma4-e2b-it-dapo-ce-eval-95587770`。

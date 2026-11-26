@@ -62,6 +62,12 @@ if [[ ! -s "$out/initial/summary.json" ]]; then
         --data "$code/data" --gsm8k-subset "$subset" --out "$out/initial"
 fi
 if [[ ! -s "$out/trained/summary.json" ]]; then
+    if [[ "$family" == gemma ]]; then
+        for asset in processor_config.json tokenizer_config.json tokenizer.json chat_template.jinja; do
+            cp -n -- "$initial/$asset" "$trained/$asset"
+            test -s "$trained/$asset"
+        done
+    fi
     VLLM_PORT=45848 "${evaluator[@]}" --model "$trained" --tokenizer "$initial" --family "$family" \
         --data "$code/data" --gsm8k-subset "$subset" --out "$out/trained"
 fi

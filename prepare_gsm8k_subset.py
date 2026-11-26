@@ -22,6 +22,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("data", type=Path)
     parser.add_argument("output", type=Path)
+    parser.add_argument("--test-size", type=int, choices=[16, 64], default=64)
     args = parser.parse_args()
     assert not args.output.exists(), args.output
     train = pq.read_table(args.data / "gsm8k-uniform-512/train.parquet")
@@ -35,7 +36,7 @@ def main():
     train_ids = sorted(random.Random(427).sample(range(len(train_rows)), 128))
     pool = sorted(set(range(len(train_rows))) - set(train_ids))
     dev_ids = sorted(random.Random(429).sample(pool, 32))
-    test_ids = sorted(random.Random(428).sample(range(len(test_rows)), 64))
+    test_ids = sorted(random.Random(428).sample(range(len(test_rows)), args.test_size))
     stage = Path(tempfile.mkdtemp(prefix=f"{args.output.name}.", dir=args.output.parent))
     pq.write_table(train.take(pa.array(train_ids)), stage / "train.parquet")
     pq.write_table(train.take(pa.array(dev_ids)), stage / "dev.parquet")

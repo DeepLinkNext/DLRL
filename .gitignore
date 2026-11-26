@@ -6,5 +6,6 @@ __pycache__/
 /data/
 /ckpts/
 /runs/
+/dlrl-results/
 *.safetensors
 *.whl

@@ -32,7 +32,7 @@ def main():
     parser.add_argument("output", type=Path)
     args = parser.parse_args()
     questions = set(pq.read_table(args.subset, columns=["problem"])["problem"].to_pylist())
-    assert len(questions) == 64
+    assert len(questions) in (16, 64)
     initial = counts(args.initial, questions)
     trained = counts(args.trained, questions)
     result = dict(problems=len(questions), initial=initial, trained=trained,

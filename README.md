@@ -3,6 +3,7 @@
 DLRL runs reproducible text reinforcement learning experiments for math and code. The Hopper run ledger records the model revisions, evaluation protocol, and completed results. The accelerator launch recipes reuse the frozen GSM8K inputs and integer reward function.
 
 - [Hopper baseline and run ledger](RUNS.md)
+- [Model × algorithm launch scripts](scripts/README.md)
 - [Ascend 910B2 and 910C](ascend/README.md)
 - [Hygon BW1000](BW1000.md)
 

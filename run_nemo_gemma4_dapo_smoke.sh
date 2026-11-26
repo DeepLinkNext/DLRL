@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 code=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
-model=${1:?pass the Gemma 4 E2B IT checkpoint}
+model=${1:?pass the model checkpoint}
 out=${2:?pass the dedicated smoke output directory}
 shift 2
 prefix=/mnt/shared-storage-gpfs2/shared-storage-ailab-llmfudan-02/jitao
@@ -18,14 +18,18 @@ export CUDNN_HOME="$vendor/cudnn"
 export LD_LIBRARY_PATH="$vendor/cu13/lib:$CUDNN_HOME/lib:$vendor/nccl/lib:$vendor/nvshmem/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 export HF_HOME="$code/frameworks/nemo-hf-cache" HF_HUB_OFFLINE=1 HF_DATASETS_OFFLINE=1
 export TRANSFORMERS_OFFLINE=1 UV_OFFLINE=1 PYTHONUNBUFFERED=1
+if [[ -n ${DLRL_NEMO_OVERLAY:-} ]]; then
+    export PYTHONPATH="$DLRL_NEMO_OVERLAY:$code${PYTHONPATH:+:$PYTHONPATH}"
+    export DLRL_TRAIN_LOGITS_DIR="$out/training-logits"
+fi
 test -f "$env/.dlrl-build-verified"
 test -d "$CUDNN_HOME/lib"
 test -s "$model/config.json"
-test -s "$model/model.safetensors"
+compgen -G "$model/*.safetensors" >/dev/null
 mkdir -p "$out"
 exec 9>"$out/run.lock"
 flock -n 9
-cd "$source_dir"
+cd "${DLRL_NEMO_OVERLAY:-$source_dir}"
 data_args=()
 if [[ -n ${DLRL_GSM8K_SUBSET:-} ]]; then
     "$env/driver/bin/python" - "$DLRL_GSM8K_SUBSET" "$out" <<'PY'
@@ -61,8 +65,8 @@ from nemo_rl.models.policy.workers.automodel_policy_worker import AutomodelPolic
 
 print("AutoModel and Transformer Engine GPU imports passed", flush=True)
 PY
-"$env/driver/bin/python" examples/run_grpo.py \
-    --config examples/configs/recipes/llm/dapo-gemma4-e2b-it-1n8g-automodel.yaml \
+"$env/driver/bin/python" "$source_dir/examples/run_grpo.py" \
+    --config "${DLRL_NEMO_ONLINE_CONFIG:-$source_dir/examples/configs/recipes/llm/dapo-gemma4-e2b-it-1n8g-automodel.yaml}" \
     "policy.model_name=$model" "policy.tokenizer.name=$model" \
     "logger.log_dir=$out/logs" logger.wandb_enabled=false logger.tensorboard_enabled=false \
     grpo.max_num_steps=3 checkpointing.enabled=false "${data_args[@]}" "$@" 2>&1 | tee "$out/trainer.log"

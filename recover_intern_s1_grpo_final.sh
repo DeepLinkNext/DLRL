@@ -32,6 +32,9 @@ hf = view / "huggingface"
 for p in sorted(actor.glob("model_world_size_8_rank_*.pt")):
     (view / p.name).symlink_to(p)
 assert len(list(view.glob("model_world_size_8_rank_*.pt"))) == 8
+fsdp_config = actor / "fsdp_config.json"
+if fsdp_config.is_file():
+    (view / fsdp_config.name).symlink_to(fsdp_config)
 for p in (actor / "huggingface").iterdir():
     if p.is_file() and p.suffix != ".py":
         shutil.copyfile(p, hf / p.name)

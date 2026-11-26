@@ -78,3 +78,18 @@ For performance, compare rollout tokens/s, actor update time, peak device memory
 ### Full policy logits against H200
 
 Pass `--full-logits --backend policy` to `capture` and save an `.npz` file. Use `--device cuda` on H200 and `--device npu` on Ascend. Capture identical checkpoint weights and the same teacher-forced continuation. `python DLRL/ascend/parity.py compare-logits --reference h200.npz --candidate ascend.npz --limit 0.05` gates the largest per-token relative L2 error across the whole vocabulary. `--limit 0.01` applies the tighter target. Rollout token log-prob comparison remains available through `compare`.
+
+### Two-step GSM8K parity
+
+Use the same starting checkpoint revision, ordered training batches, and frozen 16-question holdout on both platforms. Preserve the actor weights after updates 1 and 2. For each saved policy, run the same teacher-forced probe on all 16 questions using the original tokenizer. The probe scores the tokens of the canonical boxed answer and measures raw logits over the full vocabulary at those positions.
+
+```bash
+python DLRL/ascend/step_parity.py capture --model qwen35-4b --device npu --step 1 \
+  --checkpoint "$STEP1_POLICY" --tokenizer "$ORIGINAL_MODEL" \
+  --test "$SPLIT/test.parquet" --manifest "$SPLIT/manifest.json" --output "$CANDIDATE/step-1.npz"
+python DLRL/ascend/step_parity.py compare --reference "$H200" --candidate "$CANDIDATE" --limit 0.05
+```
+
+Capture steps 1 and 2 on H200 with `--device cuda` and on Ascend with `--device npu`. Both steps must pass the relative error limit for mean answer-token cross-entropy and the mean per-token relative L2 across full-vocabulary logits. The report also includes P95 and maximum per-token error. Use `--logits-reduction max` to gate on the maximum. The comparison verifies ordered token IDs and the frozen test file digest. Answer-token cross-entropy is a teacher-forced measurement. The GRPO policy loss and generated GSM8K accuracy are separate metrics.
+
+Use `--ce-only` for the fallback acceptance criterion. The report still records the logits error and whether it meets the same threshold.
