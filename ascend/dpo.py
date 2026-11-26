@@ -49,13 +49,14 @@ def main():
         parser.add_argument(f"--{name}", type=int, required=True)
     parser.add_argument("--lr", type=float, required=True)
     parser.add_argument("--device", choices=("npu", "cuda"), default="npu")
+    parser.add_argument("--capture-training", action="store_true")
     args = parser.parse_args()
 
     import torch
     if args.device == "npu":
         import torch_npu
     from datasets import Dataset
-    from transformers import AutoTokenizer
+    from transformers import AutoTokenizer, TrainerCallback
     from transformers.trainer_utils import get_last_checkpoint
     from trl import DPOConfig, DPOTrainer
     from hf import load_policy
@@ -87,22 +88,49 @@ def main():
         } if distributed else None,
     )
     global_batch = config.world_size * args.accumulation
-    if len(records) < global_batch:
-        raise ValueError(f"Need {global_batch} pairs for one full update, found {len(records)}")
+    required_pairs = global_batch * args.steps if args.capture_training else global_batch
+    if len(records) < required_pairs:
+        raise ValueError(f"Need {required_pairs} preference pairs, found {len(records)}")
     policy = load_policy(args.checkpoint, profile, dtype=torch.bfloat16)
     reference = load_policy(args.checkpoint, profile, dtype=torch.bfloat16)
     policy.config.use_cache = False
     reference.config.use_cache = False
+    from training_metrics import StepCapture
+
     class TokenizedDPOTrainer(DPOTrainer):
+        capture = None
+
         def _prepare_dataset(self, dataset, processing_class, args, dataset_name):
             # The DLRL prompt and generated continuation are separate token sequences.
             # TRL's default string concatenation can change their BPE boundary.
             return dataset
 
+        def compute_loss(self, model, inputs, return_outputs=False, num_items_in_batch=None):
+            if not args.capture_training or not model.training:
+                return super().compute_loss(model, inputs, return_outputs, num_items_in_batch)
+            loss, outputs = super().compute_loss(model, inputs, True, num_items_in_batch)
+            chosen = inputs["input_ids"].shape[0] // 2
+            if self.capture is None:
+                self.capture = StepCapture(loss.device)
+            for row, ids, mask in zip(outputs.logits[:chosen], inputs["input_ids"][:chosen],
+                                      inputs["completion_mask"][:chosen], strict=True):
+                self.capture.add(row[:-1], ids[1:], mask[1:])
+            self.capture.add_loss(loss)
+            return (loss, outputs) if return_outputs else loss
+
     trainer = TokenizedDPOTrainer(
         model=policy, ref_model=reference, args=config, processing_class=tokenizer,
         train_dataset=Dataset.from_list(records),
     )
+    if args.capture_training:
+        class RecordUpdate(TrainerCallback):
+            def on_step_end(self, args_config, state, control, **kwargs):
+                if trainer.accelerator.optimizer_step_was_skipped or trainer.capture is None:
+                    raise RuntimeError(f"No completed DPO optimizer update at step {state.global_step}")
+                trainer.capture.finish(args.out, state.global_step, "chosen_response")
+                trainer.capture = None
+
+        trainer.add_callback(RecordUpdate())
     resume = get_last_checkpoint(str(work)) if work.is_dir() else None
     trainer.train(resume_from_checkpoint=resume)
     if trainer.state.global_step != args.steps:

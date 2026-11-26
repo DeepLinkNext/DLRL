@@ -62,6 +62,7 @@ def parse_args():
     p.add_argument("--seed", type=int, default=427)
     p.add_argument("--offload", action=argparse.BooleanOptionalAction, default=None)
     p.add_argument("--graph", action="store_true", help="enable rollout graphs after checking parity")
+    p.add_argument("--capture-training", action="store_true", help="record two Ascend optimizer steps")
     return p.parse_args()
 
 
@@ -125,6 +126,13 @@ def online_command(a):
         rollout + "logprobs_mode": "processed_logprobs",
         "++" + rollout + "engine_kwargs.vllm.generation_config": "vllm",
     })
+    if a.capture_training:
+        overrides.update({
+            "trainer.val_before_train": False, "trainer.test_freq": -1,
+            "trainer.rollout_data_dir": None, actor + "ppo_epochs": 1,
+            model + "use_fused_kernels": False,
+            "++ray_kwargs.ray_init.runtime_env.env_vars.DLRL_ASCEND_METRICS": str(a.out),
+        })
     if a.ray_address:
         overrides["++ray_kwargs.ray_init.address"] = a.ray_address
     if m.family in {"qwen", "intern", "gemma"} and a.model != "qwen3-4b":
@@ -183,6 +191,7 @@ def dpo_command(a):
         "--accumulation", str(a.batch // a.devices), "--save-every", str(min(a.steps, a.save_every)),
         "--max-length", str((a.response_tokens or MODELS[a.model].response_tokens) + 2048),
         "--seed", str(a.seed), "--lr", str(a.lr),
+        *(["--capture-training"] if a.capture_training else []),
     ]
 
 
@@ -309,6 +318,11 @@ def main():
         if path is not None:
             setattr(a, name, path.resolve())
     require(a.lr > 0, "learning rate must be positive")
+    if a.capture_training:
+        require(a.chip in {"910B2", "910C"} and a.steps == 2 and a.nodes == 1 and not a.ray_address,
+                "two-step capture requires one Ascend node with a local Ray instance")
+        require(a.algorithm == "dpo" or a.batch == a.mini_batch,
+                "two-step capture requires one online mini-batch per rollout batch")
     command = dpo_command(a) if a.algorithm == "dpo" else online_command(a)
     if a.action == "plan":
         print(shlex.join(command))
@@ -359,7 +373,18 @@ def main():
                 with tempfile.TemporaryDirectory(prefix=".dpo-export-", dir=a.out) as stage:
                     subprocess.run(command, check=True, env={**os.environ, "DLRL_DPO_EXPORT_DIR": stage + "/weights"})
             else:
-                subprocess.run(command, check=True)
+                if a.capture_training:
+                    from instrument_verl import create_overlay
+
+                    with tempfile.TemporaryDirectory(prefix=".verl-source-", dir=a.out) as stage:
+                        overlay = Path(stage) / "overlay"
+                        create_overlay(overlay)
+                        env = {**os.environ, "PYTHONPATH": os.pathsep.join(filter(None, (
+                            str(overlay), str(ROOT / "ascend"), os.environ.get("PYTHONPATH"),
+                        )))}
+                        subprocess.run(command, check=True, env=env)
+                else:
+                    subprocess.run(command, check=True)
                 engine_done.touch()
         if a.algorithm != "dpo":
             export_online(a)

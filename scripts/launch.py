@@ -66,14 +66,21 @@ def write_json(path, data):
     tmp.replace(path)
 
 
-def fetch(host, run, directory):
+def fetch(host, run, directory, training_subdir="", transport=None):
     script = """set -e
+if [[ ! -d "$1" ]]; then
+    tar -cf - -T /dev/null
+    exit 0
+fi
 cd -- "$1"
 shopt -s nullglob
 files=()
-for file in trainer.log worker.log started-at.txt experiment.complete \
-    training-ce/step-*.json training-logits/step-*.pt \
-    gsm8k-subset-v1/comparison.json gsm8k-subset-v1/{initial,trained}/summary.json; do
+prefix=""
+if [[ -n "$2" ]]; then prefix="$2/"; fi
+for file in trainer.log worker.log scheduler.log started-at.txt experiment.complete \
+    "${prefix}"training-ce/step-*.json "${prefix}"training-loss/step-*.json "${prefix}"training-logits/step-*.pt \
+    "${prefix}"run-config.json "${prefix}"gsm8k-subset-v1/comparison.json \
+    "${prefix}"gsm8k-subset-v1/{initial,trained}/summary.json; do
     if [[ -f "$file" && ! -L "$file" ]]; then files+=("$file"); fi
 done
 if (( ${#files[@]} )); then
@@ -82,15 +89,20 @@ else
     tar -cf - -T /dev/null
 fi
 """
-    argv = SSH + ["--", host, shlex.join(["bash", "-s", "--", run])]
     with tempfile.TemporaryFile() as archive:
-        subprocess.run(argv, input=script.encode(), stdout=archive, check=True)
+        if transport:
+            transport(script.encode(), run, training_subdir, archive)
+        else:
+            argv = SSH + ["--", host, shlex.join(["bash", "-s", "--", run, training_subdir])]
+            subprocess.run(argv, input=script.encode(), stdout=archive, check=True)
         archive.seek(0)
         with tarfile.open(fileobj=archive) as bundle:
             for member in bundle:
                 path = Path(member.name)
                 if not member.isfile() or path.is_absolute() or ".." in path.parts:
                     raise RuntimeError(f"Unexpected archive member: {member.name}")
+                if training_subdir and path.parts[0] == training_subdir:
+                    path = path.relative_to(training_subdir)
                 target = directory / path
                 target.parent.mkdir(parents=True, exist_ok=True)
                 with bundle.extractfile(member) as source, target.open("wb") as dest:
@@ -98,9 +110,7 @@ fi
                         dest.write(chunk)
 
 
-def collect(directory):
-    receipt = directory / "job.json"
-    job = json.loads(receipt.read_text())
+def hopper_status(job):
     status_script = """set -eo pipefail
 """ + CLUSTER_ENV + """if [[ -n "$3" ]]; then
     rjob get "$3" --namespace "$NAMESPACE"
@@ -108,16 +118,22 @@ else
     rjob list --name "$4" --namespace "$NAMESPACE"
 fi
 """
+    output = checked(remote(job["host"], status_script, GPU_RUN, job["partition"],
+                            job.get("id", ""), job["name"]))
+    found = re.findall(r"\brjob (\S+) \(showname=([^)]*)\): (\w+)", output)
+    matches = [(job_id, state) for job_id, name, state in found if name == job["name"]
+               and job.get("id", job_id) == job_id]
+    if len(matches) != 1:
+        raise RuntimeError(f"Could not identify exactly one job for {job['name']}")
+    return matches[0]
+
+
+def collect(directory, get_status=hopper_status, transport=None):
+    receipt = directory / "job.json"
+    job = json.loads(receipt.read_text())
     last = None
     while True:
-        output = checked(remote(job["host"], status_script, GPU_RUN, job["partition"],
-                                job.get("id", ""), job["name"]))
-        found = re.findall(r"\brjob (\S+) \(showname=([^)]*)\): (\w+)", output)
-        matches = [(job_id, state) for job_id, name, state in found if name == job["name"]
-                   and job.get("id", job_id) == job_id]
-        if len(matches) != 1:
-            raise RuntimeError(f"Could not identify exactly one job for {job['name']}")
-        job_id, state = matches[0]
+        job_id, state = get_status(job)
         if state != last:
             print(f"{job_id}: {state}", flush=True)
             job.update(id=job_id, status=state)
@@ -127,7 +143,8 @@ fi
             break
         time.sleep(20)
 
-    fetch(job["host"], job["remote_output"], directory)
+    ascend = job.get("chip") in {"910B2", "910C"}
+    fetch(job.get("host"), job["remote_output"], directory, "training" if ascend else "", transport)
     steps = []
     for step in (1, 2):
         ce = directory / "training-ce" / f"step-{step}.json"
@@ -136,14 +153,18 @@ fi
         single = logits_dir / f"step-{step}.pt"
         if single.is_file():
             logits.append(single)
-        steps.append({"step": step, "ce": json.loads(ce.read_text()) if ce.is_file() else None,
-                      "logits": [str(path.relative_to(directory)) for path in logits]})
+        entry = {"step": step, "ce": json.loads(ce.read_text()) if ce.is_file() else None,
+                 "logits": [str(path.relative_to(directory)) for path in logits]}
+        if ascend:
+            loss = directory / "training-loss" / f"step-{step}.json"
+            entry["loss"] = json.loads(loss.read_text()) if loss.is_file() else None
+        steps.append(entry)
     comparison = directory / "gsm8k-subset-v1" / "comparison.json"
     evaluation = json.loads(comparison.read_text()) if comparison.is_file() else None
     write_json(directory / "result.json", {"job": job_id, "steps": steps, "evaluation": evaluation})
     print(f"Artifacts: {directory}", flush=True)
-    return int(state != "Succeeded" or evaluation is None or any(
-        entry["ce"] is None or not entry["logits"] for entry in steps
+    return int(state != "Succeeded" or evaluation is None or (ascend and evaluation["problems"] != 16) or any(
+        entry["ce"] is None or not entry["logits"] or (ascend and entry["loss"] is None) for entry in steps
     ))
 
 
@@ -247,6 +268,14 @@ def main():
     algorithm = match[2]
     if chip == "Hopper":
         return hopper(model, algorithm, argv)
+    if chip in {"910C", "910B2"}:
+        native = argv and (argv[0] in {"plan", "train", "export"} or any(
+            arg.split("=", 1)[0] == "--checkpoint" for arg in argv
+        ))
+        if not native:
+            from ascend_remote import run
+
+            return run(chip, model, algorithm, argv)
     if chip in {"910C", "910B2", "BW1000"}:
         return accelerator(chip, model, algorithm, argv)
     raise ValueError(f"Unknown accelerator: {chip}")
@@ -255,6 +284,6 @@ def main():
 if __name__ == "__main__":
     try:
         sys.exit(main())
-    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
+    except (KeyError, OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
         print(f"DLRL: {error}", file=sys.stderr)
         sys.exit(1)
