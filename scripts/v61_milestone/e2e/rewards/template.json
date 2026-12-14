@@ -1,0 +1,83 @@
+{
+  "purpose": "training",
+  "dataset": {
+    "id": "swe-gym-lite-pandas-51605",
+    "revision": "sha256:7bafc7baf89037ba95250766b29da10c0564166be0244d06265a8e06c3a6666e",
+    "split": "train",
+    "subset": "",
+    "sample_ids": [
+      "pandas-dev__pandas-51605"
+    ]
+  },
+  "agent": {
+    "implementation": {
+      "id": "agents/openhands",
+      "version": "1.0.8"
+    },
+    "config": {
+      "system_prompt": "Use the terminal function to inspect the local repository before proposing a fix. Start with pwd and git status, then locate and read the relevant implementation. Keep command output short, edit the implementation in the workspace and use finish when done. For a function call, return only the tool call with its name and argument object. Do not use external sources or change tests."
+    }
+  },
+  "tools": [
+    {
+      "name": "terminal",
+      "implementation": {
+        "id": "agents/openhands/tools/terminal",
+        "version": "1.0.8"
+      },
+      "config": {}
+    },
+    {
+      "name": "finish",
+      "implementation": {
+        "id": "agents/openhands/tools/finish",
+        "version": "1.0.8"
+      },
+      "config": {}
+    }
+  ],
+  "scoring": {
+    "enabled": true
+  },
+  "backend": {
+    "implementation": {
+      "id": "backends/docker",
+      "version": "1.0.0"
+    },
+    "resources": {
+      "cpu_cores": 1,
+      "memory_bytes": 4294967296,
+      "process_limit": 128,
+      "disk_bytes": 10737418240
+    }
+  },
+  "model": {
+    "endpoint": "http://127.0.0.1:24483/v1",
+    "model_id": "your-model",
+    "credential_ref": "",
+    "source": "real",
+    "generation": {
+      "temperature": 1.0,
+      "top_p": 1,
+      "max_output_tokens": 1536,
+      "stop": []
+    },
+    "max_transport_retries": 0
+  },
+  "limits": {
+    "total_timeout_ms": 600000,
+    "finalize_reserve_ms": 180000,
+    "max_generations": 8,
+    "max_tool_calls": 8,
+    "max_total_output_tokens": 6144
+  },
+  "retry": {
+    "max_attempts": 1,
+    "initial_backoff_ms": 500,
+    "max_backoff_ms": 5000
+  },
+  "trajectory_retention_days": 7,
+  "training": {
+    "require_token_trace": true
+  }
+}

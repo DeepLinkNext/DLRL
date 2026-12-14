@@ -1,0 +1,261 @@
+{
+  "apiVersion": "batch.volcano.sh/v1alpha1",
+  "kind": "Job",
+  "metadata": {
+    "name": "__JOB_NAME__"
+  },
+  "spec": {
+    "maxRetry": 3,
+    "minAvailable": 4,
+    "queue": "default",
+    "schedulerName": "volcano",
+    "tasks": [
+      {
+        "maxRetry": 3,
+        "minAvailable": 1,
+        "name": "head",
+        "replicas": 1,
+        "template": {
+          "metadata": {},
+          "spec": {
+            "activeDeadlineSeconds": 21600,
+            "automountServiceAccountToken": false,
+            "containers": [
+              {
+                "command": [
+                  "/bin/bash",
+                  "-lc",
+                  "ulimit -c 0\nset -euo pipefail\numask 077\nbase=/shared/jitao-dlrl-910b2-20261126\nroot=__RUN_ROOT__\nmkdir -p \"$root\" /tmp/dlrl /work/train\nprintf \"Shared evidence root: %s\\n\" \"$root\"\nexec > >(tee -a \"$root/${HOSTNAME}.log\") 2>&1\npersist_run_evidence() {\n    if test -s /work/train/run-config.json; then\n        cp /work/train/run-config.json \"$root/run-config.json\"\n    fi\n}\nfinish() {\n    status=$?\n    if [[ \"$ROLE\" == head ]]; then\n        persist_run_evidence\n        printf '%s\\n' \"$status\" > \"$root/.head.exit.tmp\"\n        mv \"$root/.head.exit.tmp\" \"$root/head.exit\"\n    fi\n    ray stop --force >/dev/null 2>&1 || true\n    exit \"$status\"\n}\ntrap finish EXIT\ntar -xzf /source/dlrl.tar.gz -C /tmp/dlrl\ncd /tmp/dlrl\nfor ((attempt=0;attempt<90;attempt++)); do\n  [[ -f \"$base/wheels/.ready\" ]] && break\n  sleep 2\ndone\ntest -f \"$base/wheels/.ready\"\npython -m venv --system-site-packages /tmp/dlrl-venv\nexport PATH=/tmp/dlrl-venv/bin:$PATH\npython -m pip install --no-index --no-deps \"$base\"/wheels/*.whl\nexport OMP_NUM_THREADS=4 PYTHONUNBUFFERED=1 HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1\ninit=/shared/Intern-S2-Preview\n\ncp /case/launch.py ascend/launch.py\nexport DLRL_PANDAS_REWARD_DIR=\"$root/exchange\"\nmkdir -p \"$DLRL_PANDAS_REWARD_DIR\"\ncp /case/milestone-inputs.json \"$root/milestone-inputs.json\"\npython - <<'PYEAGER'\nfrom pathlib import Path\np = Path(\"ascend/profiles.py\")\ns = p.read_text()\nold = '(\"InternS2PreviewDecoderLayer\",), \"intern\", tp=2, trust_code=True,'\nassert s.count(old) == 1\ns = s.replace(old, old + ' attention=\"eager\",')\ncompile(s, str(p), \"exec\")\np.write_text(s)\nPYEAGER\necho \"Intern-S2 custom time-series tower requires Transformers eager attention\"\npython - <<'PYENTROPY'\nfrom pathlib import Path\nimport sysconfig\n\np = Path(sysconfig.get_path(\"purelib\")) / \"verl/workers/engine/fsdp/transformer_impl.py\"\ns = p.read_text()\nold = \"                    if not self.engine_config.entropy_checkpointing:\" + chr(10) + \"                        entropy = verl_F.entropy_from_logits(logits)\"\nnew = '''                    if not torch.is_grad_enabled():\n                        flat = logits.flatten(0, -2)\n                        entropy = torch.cat([\n                            verl_F.entropy_from_logits(chunk) for chunk in flat.split(256)\n                        ]).view(logits.shape[:-1])\n                    elif not self.engine_config.entropy_checkpointing:\n                        entropy = verl_F.entropy_from_logits(logits)'''\nassert s.count(old) == 1\ns = s.replace(old, new)\ncompile(s, str(p), \"exec\")\np.write_text(s)\nPYENTROPY\necho \"Intern-S2 computes entropy in chunks\"\npython - <<'PYCPUADAM'\nfrom pathlib import Path\np = Path(\"ascend/launch.py\")\ns = p.read_text()\nanchor = '        actor + \"clip_ratio_low\": 0.2, actor + \"clip_ratio_high\": 0.28,'\nassert s.count(anchor) == 1\nsettings = (\n    '        actor + \"fsdp_config.offload_policy\": True,',\n    '        actor + \"optim.override_optimizer_config\": {\"foreach\": False},',\n)\ns = s.replace(anchor, chr(10).join((*settings, anchor)))\ncompile(s, str(p), \"exec\")\np.write_text(s)\nprint(\"Intern-S2 uses FSDP2 CPU offload for actor parameter shards and Adam state\", flush=True)\nPYCPUADAM\n\n\npython - <<'PYPROBE'\nfrom pathlib import Path\nimport sysconfig\npath = Path(sysconfig.get_path(\"purelib\")) / \"verl/workers/engine/fsdp/transformer_impl.py\"\nsource = path.read_text()\nanchor = \"        if isinstance(grad_norm, DTensor):\"\nassert source.count(anchor) == 1\nbefore = '''        import json\n        from pathlib import Path\n        import os\n\n        def local_slice(param):\n            local = param.to_local() if isinstance(param, DTensor) else param\n            return local.detach().reshape(-1)[:4096].to(\"cpu\", copy=True)\n\n        probes = []\n        for name, param in self.module.named_parameters():\n            if (\"language_model.layers.\" in name and name.endswith(\"self_attn.q_proj.weight\")\n                    and param.grad is not None):\n                sample = local_slice(param)\n                if sample.numel():\n                    probes.append((name, param, sample))\n                if len(probes) == 4:\n                    break\n\n'''\nsource = source.replace(anchor, before + anchor)\nanchor = \"        return grad_norm.item()\"\nassert source.count(anchor) == 1\nafter = '''        samples = [\n            {\"tensor\": name, \"compared\": old.numel(),\n             \"changed\": int((old != local_slice(param)).sum().item())}\n            for name, param, old in probes\n        ]\n        rank = torch.distributed.get_rank()\n        path = Path(os.environ[\"DLRL_WEIGHT_PROBE_DIR\"]) / f\"rank-{rank}.json\"\n        temporary = path.with_suffix(\".tmp\")\n        temporary.write_text(json.dumps({\"rank\": rank, \"grad_norm\": grad_norm.item(), \"samples\": samples}))\n        temporary.replace(path)\n'''\nsource = source.replace(anchor, after + anchor)\ncompile(source, str(path), \"exec\")\npath.write_text(source)\nPYPROBE\n\nexport HF_MODULES_CACHE=/tmp/dlrl-hf-modules\npython - \"$init\" <<'PYCACHE'\nfrom pathlib import Path\nimport sys\nfrom transformers.dynamic_module_utils import HF_MODULES_CACHE, get_cached_module_file\nsource = Path(sys.argv[1])\nfor file in sorted(source.glob(\"*.py\")):\n    target = Path(HF_MODULES_CACHE) / get_cached_module_file(str(source), file.name, local_files_only=True)\n    original = file.read_bytes()\n    assert target.read_bytes() == original, (file, target)\n    compile(original, str(file), \"exec\")\nprint(\"Prewarmed and verified Intern-S2 dynamic-module cache on this node\", flush=True)\nPYCACHE\n\nray_cmd() { python -c 'from ray.scripts.scripts import main; main()' \"$@\"; }\nexport PYTHONPATH=\"/tmp/dlrl-venv/lib/python3.12/site-packages${PYTHONPATH:+:$PYTHONPATH}\"\nexport DLRL_WEIGHT_PROBE_DIR=\"$root/weight-probe\"\nexport DLRL_ROLLOUT_DIR=\"$root/rollout-episodes\"\nmkdir -p \"$DLRL_WEIGHT_PROBE_DIR\" \"$DLRL_ROLLOUT_DIR\"\nexport RAY_EXPERIMENTAL_NOSET_ASCEND_RT_VISIBLE_DEVICES=1\nif [[ \"$ROLE\" == worker ]]; then\n    for ((attempt=0; attempt<360; attempt++)); do\n        [[ -s \"$root/head.exit\" ]] && exit \"$(cat \"$root/head.exit\")\"\n        [[ -s \"$root/ray-address\" ]] && break\n        sleep 2\n    done\n    test -s \"$root/ray-address\"\n    ray_cmd start --address=\"$(cat \"$root/ray-address\")\" --node-ip-address=\"$POD_IP\" --num-cpus=36 --object-store-memory=17179869184 --disable-usage-stats\n    python3 \"$root/e2e/provenance/weights_http.py\" \"$POD_IP\" /work/train/resume/global_step_1/actor \"$root/e2e/transfer.key\" &\n    worker_transfer_pid=$!\n    while [[ ! -s \"$root/head.exit\" ]]; do sleep 5; done\n    kill \"$worker_transfer_pid\" 2>/dev/null || :\n\n    exit \"$(cat \"$root/head.exit\")\"\nfi\naddress=\"$POD_IP:43187\"\nray_cmd start --head --port=43187 --node-ip-address=\"$POD_IP\" --num-cpus=36 --object-store-memory=17179869184 --include-dashboard=false --disable-usage-stats\nprintf '%s\\n' \"$address\" > \"$root/.ray-address.tmp\"\nmv \"$root/.ray-address.tmp\" \"$root/ray-address\"\ntimeout 600 python - \"$address\" <<'PYRAY'\nimport sys\nimport time\nimport ray\nfrom ray.util.scheduling_strategies import NodeAffinitySchedulingStrategy\n\nray.init(address=sys.argv[1])\nwhile True:\n    live = [node for node in ray.nodes() if node[\"Alive\"]]\n    if len(live) == 8 and all(node[\"Resources\"].get(\"NPU\", 0) == 8 and node[\"Resources\"].get(\"CPU\", 0) >= 36 for node in live):\n        break\n    time.sleep(3)\n@ray.remote(num_cpus=0.1)\ndef interpreter_probe():\n    import pathlib\n    import sys\n    import verl\n\n    return sys.prefix, str(pathlib.Path(verl.__file__).resolve())\n\nprobe_futures = [\n    interpreter_probe.options(scheduling_strategy=NodeAffinitySchedulingStrategy(node[\"NodeID\"], soft=False)).remote()\n    for node in live\n]\nfor prefix, path in ray.get(probe_futures, timeout=75):\n    assert prefix == \"/tmp/dlrl-venv\" and path.startswith(\"/tmp/dlrl-venv/\"), (prefix, path)\nprint(\"Ray sees 8 nodes x 8 NPUs; all nodes import veRL with the venv interpreter\", flush=True)\nray.shutdown()\nPYRAY\npython - \"$init\" <<'PYMODEL'\nfrom pathlib import Path\nimport hashlib, json, sys\nexpected=json.loads(Path('/case/milestone-inputs.json').read_text())['model']['checkpoint_sha256']\nfor name, digest in sorted(expected.items()):\n    with (Path(sys.argv[1])/name).open('rb') as source:\n        assert hashlib.file_digest(source,'sha256').hexdigest()==digest, name\nprint(f\"Verified {len(expected)} pinned Intern-S2 weight shards\", flush=True)\nPYMODEL\npython - <<'PYSAVE'\nfrom pathlib import Path\npath = Path(\"ascend/launch.py\")\nsource = path.read_text()\nreplacements = {\n    '\"trainer.resume_mode\": \"disable\", \"trainer.save_freq\": -1,':\n        '\"trainer.resume_mode\": \"disable\", \"trainer.save_freq\": a.save_every,',\n    'actor + \"checkpoint.save_contents\": [\"model\", \"optimizer\", \"extra\"],':\n        'actor + \"checkpoint.save_contents\": [\"model\", \"extra\"],',\n    '                engine_done.touch()\\n        (a.out / \"training.done\").touch()\\n':\n        '                engine_done.touch()\\n        if a.action == \"export\":\\n            export_online(a)\\n        (a.out / \"training.done\").touch()\\n',\n}\nfor old, new in replacements.items():\n    assert source.count(old) == 1, old\n    source = source.replace(old, new)\ncompile(source, str(path), \"exec\")\npath.write_text(source)\nPYSAVE\nset +e\npython ascend/launch.py train --chip 910B2 --model intern-s2-preview --algorithm grpo \\\n  --data /case --checkpoint \"$init\" --out /work/train --steps 1 --batch 16 --mini-batch 16 \\\n  --nodes 8 --ray-address \"$address\" --devices 8 --save-every 1 --rollout-tp 2 --max-num-seqs 8 --rollout-memory 0.76 \\\n  --response-tokens 4096 --graph --offload\ntrain_status=$?\nset -e\n\nreceipt=\"$root/e2e/provenance\"\npython \"$receipt/gather.py\" \"$address\" /work/train/resume/global_step_1/actor \"$root/e2e/transfer.key\"\npython - \"$root\" \"$train_status\" <<'PYCHECK' \nfrom pathlib import Path\nimport json, sys\nroot, status = Path(sys.argv[1]), int(sys.argv[2])\nresume = Path(\"/work/train/resume\")\nassert (resume / \"latest_checkpointed_iteration.txt\").read_text().strip() == \"1\"\nactor = resume / \"global_step_1\" / \"actor\"\nassert all((actor / f\"model_world_size_64_rank_{rank}.pt\").stat().st_size > 0 for rank in range(64))\nranks = [json.loads((root / \"weight-probe\" / f\"rank-{rank}.json\").read_text()) for rank in range(64)]\nassert len({x[\"rank\"] for x in ranks}) == 64 and all(x[\"grad_norm\"] > 0 for x in ranks)\nprint(f\"Found all 64 saved model shards and nonzero gradient records; trainer exit status {status}\", flush=True)\nPYCHECK\npython ascend/launch.py export --chip 910B2 --model intern-s2-preview --algorithm grpo \\\n  --data /case --checkpoint \"$init\" --out /work/train --steps 1 --batch 16 --mini-batch 16 \\\n  --nodes 8 --ray-address \"$address\" --devices 8 --save-every 1 --rollout-tp 2 --max-num-seqs 8 --rollout-memory 0.76 \\\n  --response-tokens 4096 --graph --offload\nprintf \"%s\\n\" /work/train/final > \"$root/checkpoint.path\"\npython \"$receipt/prepare_report.py\" \"$root\" /work/train/final > \"$root/e2e/training.tmp\"\nmv \"$root/e2e/training.tmp\" \"$root/e2e/training.json\"\npython \"$receipt/convert.py\" | tee \"$root/e2e/conversion.log\"\npython \"$receipt/export_readback.py\" \"$root\" /work/train\npython \"$receipt/weights_http.py\" \"$POD_IP\" /work/train/deeplinkengine-final \"$root/e2e/transfer.key\" &\ntransfer_pid=$!\npython \"$receipt/publish.py\" \"$root\" /work/train/deeplinkengine-final \"$POD_IP\"\ndeadline=$((SECONDS + 1500))\nuntil [[ -s \"$root/e2e/serve-copy.ok\" ]]; do\n    kill -0 \"$transfer_pid\"\n    if (( SECONDS >= deadline )); then echo \"Weights transfer did not finish\" >&2; exit 82; fi\n    sleep 5\ndone\nkill \"$transfer_pid\" 2>/dev/null || :\nrm -f \"$root/e2e/transfer.key\"\n\n"
+                ],
+                "env": [
+                  {
+                    "name": "VLLM_WORKER_MULTIPROC_METHOD",
+                    "value": "spawn"
+                  },
+                  {
+                    "name": "HYDRA_FULL_ERROR",
+                    "value": "1"
+                  },
+                  {
+                    "name": "POD_IP",
+                    "valueFrom": {
+                      "fieldRef": {
+                        "fieldPath": "status.podIP"
+                      }
+                    }
+                  },
+                  {
+                    "name": "ROLE",
+                    "value": "head"
+                  }
+                ],
+                "image": "registry2.d.pjlab.org.cn/ccr-huawei-infer/vllm-ascend:v0.30.0rc1-a2",
+                "name": "train",
+                "resources": {
+                  "limits": {
+                    "huawei.com/Ascend910": "8"
+                  },
+                  "requests": {
+                    "cpu": "36",
+                    "ephemeral-storage": "768Gi",
+                    "huawei.com/Ascend910": "8",
+                    "memory": "384Gi"
+                  }
+                },
+                "volumeMounts": [
+                  {
+                    "mountPath": "/source",
+                    "name": "source",
+                    "readOnly": true
+                  },
+                  {
+                    "mountPath": "/case",
+                    "name": "frozen",
+                    "readOnly": true
+                  },
+                  {
+                    "mountPath": "/shared",
+                    "name": "runs"
+                  },
+                  {
+                    "mountPath": "/dev/shm",
+                    "name": "shm"
+                  },
+                  {
+                    "mountPath": "/work",
+                    "name": "work"
+                  }
+                ]
+              }
+            ],
+            "imagePullSecrets": [
+              {
+                "name": "registry-pjlab"
+              }
+            ],
+            "nodeSelector": {
+              "accelerator-type": "module-910b-8",
+              "host-arch": "huawei-arm",
+              "node.kubernetes.io/npu.chip.name": "910B2"
+            },
+            "restartPolicy": "Never",
+            "volumes": [
+              {
+                "configMap": {
+                  "name": "dlrl-910b2-source-1126"
+                },
+                "name": "source"
+              },
+              {
+                "configMap": {
+                  "name": "dlrl-910b2-s2-pandas-grpo-64c-r3-1128-inputs"
+                },
+                "name": "frozen"
+              },
+              {
+                "name": "runs",
+                "persistentVolumeClaim": {
+                  "claimName": "a3-weight-share"
+                }
+              },
+              {
+                "emptyDir": {
+                  "medium": "Memory",
+                  "sizeLimit": "32Gi"
+                },
+                "name": "shm"
+              },
+              {
+                "emptyDir": {},
+                "name": "work"
+              }
+            ]
+          }
+        }
+      },
+      {
+        "maxRetry": 3,
+        "minAvailable": 3,
+        "name": "worker",
+        "replicas": 7,
+        "template": {
+          "metadata": {},
+          "spec": {
+            "activeDeadlineSeconds": 21600,
+            "automountServiceAccountToken": false,
+            "containers": [
+              {
+                "command": [
+                  "/bin/bash",
+                  "-lc",
+                  "ulimit -c 0\nset -euo pipefail\numask 077\nbase=/shared/jitao-dlrl-910b2-20261126\nroot=__RUN_ROOT__\nmkdir -p \"$root\" /tmp/dlrl /work/train\nprintf \"Shared evidence root: %s\\n\" \"$root\"\nexec > >(tee -a \"$root/${HOSTNAME}.log\") 2>&1\npersist_run_evidence() {\n    if test -s /work/train/run-config.json; then\n        cp /work/train/run-config.json \"$root/run-config.json\"\n    fi\n}\nfinish() {\n    status=$?\n    if [[ \"$ROLE\" == head ]]; then\n        persist_run_evidence\n        printf '%s\\n' \"$status\" > \"$root/.head.exit.tmp\"\n        mv \"$root/.head.exit.tmp\" \"$root/head.exit\"\n    fi\n    ray stop --force >/dev/null 2>&1 || true\n    exit \"$status\"\n}\ntrap finish EXIT\ntar -xzf /source/dlrl.tar.gz -C /tmp/dlrl\ncd /tmp/dlrl\nfor ((attempt=0;attempt<90;attempt++)); do\n  [[ -f \"$base/wheels/.ready\" ]] && break\n  sleep 2\ndone\ntest -f \"$base/wheels/.ready\"\npython -m venv --system-site-packages /tmp/dlrl-venv\nexport PATH=/tmp/dlrl-venv/bin:$PATH\npython -m pip install --no-index --no-deps \"$base\"/wheels/*.whl\nexport OMP_NUM_THREADS=4 PYTHONUNBUFFERED=1 HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1\ninit=/shared/Intern-S2-Preview\n\ncp /case/launch.py ascend/launch.py\nexport DLRL_PANDAS_REWARD_DIR=\"$root/exchange\"\nmkdir -p \"$DLRL_PANDAS_REWARD_DIR\"\ncp /case/milestone-inputs.json \"$root/milestone-inputs.json\"\npython - <<'PYEAGER'\nfrom pathlib import Path\np = Path(\"ascend/profiles.py\")\ns = p.read_text()\nold = '(\"InternS2PreviewDecoderLayer\",), \"intern\", tp=2, trust_code=True,'\nassert s.count(old) == 1\ns = s.replace(old, old + ' attention=\"eager\",')\ncompile(s, str(p), \"exec\")\np.write_text(s)\nPYEAGER\necho \"Intern-S2 custom time-series tower requires Transformers eager attention\"\npython - <<'PYENTROPY'\nfrom pathlib import Path\nimport sysconfig\n\np = Path(sysconfig.get_path(\"purelib\")) / \"verl/workers/engine/fsdp/transformer_impl.py\"\ns = p.read_text()\nold = \"                    if not self.engine_config.entropy_checkpointing:\" + chr(10) + \"                        entropy = verl_F.entropy_from_logits(logits)\"\nnew = '''                    if not torch.is_grad_enabled():\n                        flat = logits.flatten(0, -2)\n                        entropy = torch.cat([\n                            verl_F.entropy_from_logits(chunk) for chunk in flat.split(256)\n                        ]).view(logits.shape[:-1])\n                    elif not self.engine_config.entropy_checkpointing:\n                        entropy = verl_F.entropy_from_logits(logits)'''\nassert s.count(old) == 1\ns = s.replace(old, new)\ncompile(s, str(p), \"exec\")\np.write_text(s)\nPYENTROPY\necho \"Intern-S2 computes entropy in chunks\"\npython - <<'PYCPUADAM'\nfrom pathlib import Path\np = Path(\"ascend/launch.py\")\ns = p.read_text()\nanchor = '        actor + \"clip_ratio_low\": 0.2, actor + \"clip_ratio_high\": 0.28,'\nassert s.count(anchor) == 1\nsettings = (\n    '        actor + \"fsdp_config.offload_policy\": True,',\n    '        actor + \"optim.override_optimizer_config\": {\"foreach\": False},',\n)\ns = s.replace(anchor, chr(10).join((*settings, anchor)))\ncompile(s, str(p), \"exec\")\np.write_text(s)\nprint(\"Intern-S2 uses FSDP2 CPU offload for actor parameter shards and Adam state\", flush=True)\nPYCPUADAM\n\n\npython - <<'PYPROBE'\nfrom pathlib import Path\nimport sysconfig\npath = Path(sysconfig.get_path(\"purelib\")) / \"verl/workers/engine/fsdp/transformer_impl.py\"\nsource = path.read_text()\nanchor = \"        if isinstance(grad_norm, DTensor):\"\nassert source.count(anchor) == 1\nbefore = '''        import json\n        from pathlib import Path\n        import os\n\n        def local_slice(param):\n            local = param.to_local() if isinstance(param, DTensor) else param\n            return local.detach().reshape(-1)[:4096].to(\"cpu\", copy=True)\n\n        probes = []\n        for name, param in self.module.named_parameters():\n            if (\"language_model.layers.\" in name and name.endswith(\"self_attn.q_proj.weight\")\n                    and param.grad is not None):\n                sample = local_slice(param)\n                if sample.numel():\n                    probes.append((name, param, sample))\n                if len(probes) == 4:\n                    break\n\n'''\nsource = source.replace(anchor, before + anchor)\nanchor = \"        return grad_norm.item()\"\nassert source.count(anchor) == 1\nafter = '''        samples = [\n            {\"tensor\": name, \"compared\": old.numel(),\n             \"changed\": int((old != local_slice(param)).sum().item())}\n            for name, param, old in probes\n        ]\n        rank = torch.distributed.get_rank()\n        path = Path(os.environ[\"DLRL_WEIGHT_PROBE_DIR\"]) / f\"rank-{rank}.json\"\n        temporary = path.with_suffix(\".tmp\")\n        temporary.write_text(json.dumps({\"rank\": rank, \"grad_norm\": grad_norm.item(), \"samples\": samples}))\n        temporary.replace(path)\n'''\nsource = source.replace(anchor, after + anchor)\ncompile(source, str(path), \"exec\")\npath.write_text(source)\nPYPROBE\n\nexport HF_MODULES_CACHE=/tmp/dlrl-hf-modules\npython - \"$init\" <<'PYCACHE'\nfrom pathlib import Path\nimport sys\nfrom transformers.dynamic_module_utils import HF_MODULES_CACHE, get_cached_module_file\nsource = Path(sys.argv[1])\nfor file in sorted(source.glob(\"*.py\")):\n    target = Path(HF_MODULES_CACHE) / get_cached_module_file(str(source), file.name, local_files_only=True)\n    original = file.read_bytes()\n    assert target.read_bytes() == original, (file, target)\n    compile(original, str(file), \"exec\")\nprint(\"Prewarmed and verified Intern-S2 dynamic-module cache on this node\", flush=True)\nPYCACHE\n\nray_cmd() { python -c 'from ray.scripts.scripts import main; main()' \"$@\"; }\nexport PYTHONPATH=\"/tmp/dlrl-venv/lib/python3.12/site-packages${PYTHONPATH:+:$PYTHONPATH}\"\nexport DLRL_WEIGHT_PROBE_DIR=\"$root/weight-probe\"\nexport DLRL_ROLLOUT_DIR=\"$root/rollout-episodes\"\nmkdir -p \"$DLRL_WEIGHT_PROBE_DIR\" \"$DLRL_ROLLOUT_DIR\"\nexport RAY_EXPERIMENTAL_NOSET_ASCEND_RT_VISIBLE_DEVICES=1\nif [[ \"$ROLE\" == worker ]]; then\n    for ((attempt=0; attempt<360; attempt++)); do\n        [[ -s \"$root/head.exit\" ]] && exit \"$(cat \"$root/head.exit\")\"\n        [[ -s \"$root/ray-address\" ]] && break\n        sleep 2\n    done\n    test -s \"$root/ray-address\"\n    ray_cmd start --address=\"$(cat \"$root/ray-address\")\" --node-ip-address=\"$POD_IP\" --num-cpus=36 --object-store-memory=17179869184 --disable-usage-stats\n    python3 \"$root/e2e/provenance/weights_http.py\" \"$POD_IP\" /work/train/resume/global_step_1/actor \"$root/e2e/transfer.key\" &\n    worker_transfer_pid=$!\n    while [[ ! -s \"$root/head.exit\" ]]; do sleep 5; done\n    kill \"$worker_transfer_pid\" 2>/dev/null || :\n\n    exit \"$(cat \"$root/head.exit\")\"\nfi\naddress=\"$POD_IP:43187\"\nray_cmd start --head --port=43187 --node-ip-address=\"$POD_IP\" --num-cpus=36 --object-store-memory=17179869184 --include-dashboard=false --disable-usage-stats\nprintf '%s\\n' \"$address\" > \"$root/.ray-address.tmp\"\nmv \"$root/.ray-address.tmp\" \"$root/ray-address\"\ntimeout 600 python - \"$address\" <<'PYRAY'\nimport sys\nimport time\nimport ray\nfrom ray.util.scheduling_strategies import NodeAffinitySchedulingStrategy\n\nray.init(address=sys.argv[1])\nwhile True:\n    live = [node for node in ray.nodes() if node[\"Alive\"]]\n    if len(live) == 8 and all(node[\"Resources\"].get(\"NPU\", 0) == 8 and node[\"Resources\"].get(\"CPU\", 0) >= 36 for node in live):\n        break\n    time.sleep(3)\n@ray.remote(num_cpus=0.1)\ndef interpreter_probe():\n    import pathlib\n    import sys\n    import verl\n\n    return sys.prefix, str(pathlib.Path(verl.__file__).resolve())\n\nprobe_futures = [\n    interpreter_probe.options(scheduling_strategy=NodeAffinitySchedulingStrategy(node[\"NodeID\"], soft=False)).remote()\n    for node in live\n]\nfor prefix, path in ray.get(probe_futures, timeout=75):\n    assert prefix == \"/tmp/dlrl-venv\" and path.startswith(\"/tmp/dlrl-venv/\"), (prefix, path)\nprint(\"Ray sees 8 nodes x 8 NPUs; all nodes import veRL with the venv interpreter\", flush=True)\nray.shutdown()\nPYRAY\npython - \"$init\" <<'PYMODEL'\nfrom pathlib import Path\nimport hashlib, json, sys\nexpected=json.loads(Path('/case/milestone-inputs.json').read_text())['model']['checkpoint_sha256']\nfor name, digest in sorted(expected.items()):\n    with (Path(sys.argv[1])/name).open('rb') as source:\n        assert hashlib.file_digest(source,'sha256').hexdigest()==digest, name\nprint(f\"Verified {len(expected)} pinned Intern-S2 weight shards\", flush=True)\nPYMODEL\npython - <<'PYSAVE'\nfrom pathlib import Path\npath = Path(\"ascend/launch.py\")\nsource = path.read_text()\nreplacements = {\n    '\"trainer.resume_mode\": \"disable\", \"trainer.save_freq\": -1,':\n        '\"trainer.resume_mode\": \"disable\", \"trainer.save_freq\": a.save_every,',\n    'actor + \"checkpoint.save_contents\": [\"model\", \"optimizer\", \"extra\"],':\n        'actor + \"checkpoint.save_contents\": [\"model\", \"extra\"],',\n    '                engine_done.touch()\\n        (a.out / \"training.done\").touch()\\n':\n        '                engine_done.touch()\\n        if a.action == \"export\":\\n            export_online(a)\\n        (a.out / \"training.done\").touch()\\n',\n}\nfor old, new in replacements.items():\n    assert source.count(old) == 1, old\n    source = source.replace(old, new)\ncompile(source, str(path), \"exec\")\npath.write_text(source)\nPYSAVE\nset +e\npython ascend/launch.py train --chip 910B2 --model intern-s2-preview --algorithm grpo \\\n  --data /case --checkpoint \"$init\" --out /work/train --steps 1 --batch 16 --mini-batch 16 \\\n  --nodes 8 --ray-address \"$address\" --devices 8 --save-every 1 --rollout-tp 2 --max-num-seqs 8 --rollout-memory 0.76 \\\n  --response-tokens 4096 --graph --offload\ntrain_status=$?\nset -e\n\nreceipt=\"$root/e2e/provenance\"\npython \"$receipt/gather.py\" \"$address\" /work/train/resume/global_step_1/actor \"$root/e2e/transfer.key\"\npython - \"$root\" \"$train_status\" <<'PYCHECK' \nfrom pathlib import Path\nimport json, sys\nroot, status = Path(sys.argv[1]), int(sys.argv[2])\nresume = Path(\"/work/train/resume\")\nassert (resume / \"latest_checkpointed_iteration.txt\").read_text().strip() == \"1\"\nactor = resume / \"global_step_1\" / \"actor\"\nassert all((actor / f\"model_world_size_64_rank_{rank}.pt\").stat().st_size > 0 for rank in range(64))\nranks = [json.loads((root / \"weight-probe\" / f\"rank-{rank}.json\").read_text()) for rank in range(64)]\nassert len({x[\"rank\"] for x in ranks}) == 64 and all(x[\"grad_norm\"] > 0 for x in ranks)\nprint(f\"Found all 64 saved model shards and nonzero gradient records; trainer exit status {status}\", flush=True)\nPYCHECK\npython ascend/launch.py export --chip 910B2 --model intern-s2-preview --algorithm grpo \\\n  --data /case --checkpoint \"$init\" --out /work/train --steps 1 --batch 16 --mini-batch 16 \\\n  --nodes 8 --ray-address \"$address\" --devices 8 --save-every 1 --rollout-tp 2 --max-num-seqs 8 --rollout-memory 0.76 \\\n  --response-tokens 4096 --graph --offload\nprintf \"%s\\n\" /work/train/final > \"$root/checkpoint.path\"\npython \"$receipt/prepare_report.py\" \"$root\" /work/train/final > \"$root/e2e/training.tmp\"\nmv \"$root/e2e/training.tmp\" \"$root/e2e/training.json\"\npython \"$receipt/convert.py\" | tee \"$root/e2e/conversion.log\"\npython \"$receipt/export_readback.py\" \"$root\" /work/train\npython \"$receipt/weights_http.py\" \"$POD_IP\" /work/train/deeplinkengine-final \"$root/e2e/transfer.key\" &\ntransfer_pid=$!\npython \"$receipt/publish.py\" \"$root\" /work/train/deeplinkengine-final \"$POD_IP\"\ndeadline=$((SECONDS + 1500))\nuntil [[ -s \"$root/e2e/serve-copy.ok\" ]]; do\n    kill -0 \"$transfer_pid\"\n    if (( SECONDS >= deadline )); then echo \"Weights transfer did not finish\" >&2; exit 82; fi\n    sleep 5\ndone\nkill \"$transfer_pid\" 2>/dev/null || :\nrm -f \"$root/e2e/transfer.key\"\n\n"
+                ],
+                "env": [
+                  {
+                    "name": "VLLM_WORKER_MULTIPROC_METHOD",
+                    "value": "spawn"
+                  },
+                  {
+                    "name": "HYDRA_FULL_ERROR",
+                    "value": "1"
+                  },
+                  {
+                    "name": "POD_IP",
+                    "valueFrom": {
+                      "fieldRef": {
+                        "fieldPath": "status.podIP"
+                      }
+                    }
+                  },
+                  {
+                    "name": "ROLE",
+                    "value": "worker"
+                  }
+                ],
+                "image": "registry2.d.pjlab.org.cn/ccr-huawei-infer/vllm-ascend:v0.30.0rc1-a2",
+                "name": "train",
+                "resources": {
+                  "limits": {
+                    "huawei.com/Ascend910": "8"
+                  },
+                  "requests": {
+                    "cpu": "36",
+                    "ephemeral-storage": "768Gi",
+                    "huawei.com/Ascend910": "8",
+                    "memory": "384Gi"
+                  }
+                },
+                "volumeMounts": [
+                  {
+                    "mountPath": "/source",
+                    "name": "source",
+                    "readOnly": true
+                  },
+                  {
+                    "mountPath": "/case",
+                    "name": "frozen",
+                    "readOnly": true
+                  },
+                  {
+                    "mountPath": "/shared",
+                    "name": "runs"
+                  },
+                  {
+                    "mountPath": "/dev/shm",
+                    "name": "shm"
+                  },
+                  {
+                    "mountPath": "/work",
+                    "name": "work"
+                  }
+                ]
+              }
+            ],
+            "imagePullSecrets": [
+              {
+                "name": "registry-pjlab"
+              }
+            ],
+            "nodeSelector": {
+              "accelerator-type": "module-910b-8",
+              "host-arch": "huawei-arm",
+              "node.kubernetes.io/npu.chip.name": "910B2"
+            },
+            "restartPolicy": "Never",
+            "volumes": [
+              {
+                "configMap": {
+                  "name": "dlrl-910b2-source-1126"
+                },
+                "name": "source"
+              },
+              {
+                "configMap": {
+                  "name": "dlrl-910b2-s2-pandas-grpo-64c-r3-1128-inputs"
+                },
+                "name": "frozen"
+              },
+              {
+                "name": "runs",
+                "persistentVolumeClaim": {
+                  "claimName": "a3-weight-share"
+                }
+              },
+              {
+                "emptyDir": {
+                  "medium": "Memory",
+                  "sizeLimit": "32Gi"
+                },
+                "name": "shm"
+              },
+              {
+                "emptyDir": {},
+                "name": "work"
+              }
+            ]
+          }
+        }
+      }
+    ]
+  }
+}

@@ -1,0 +1,80 @@
+{
+  "purpose": "evaluation",
+  "dataset": {
+    "id": "full-swe-verified",
+    "revision": "sha256:4e1e4c61c1eecd82faf6dcf9d32a5075b1c2a8a8c82c860d6245be00b912d8ab",
+    "split": "test",
+    "subset": "",
+    "sample_ids": [
+      "astropy__astropy-12907"
+    ]
+  },
+  "agent": {
+    "implementation": {
+      "id": "agents/openhands",
+      "version": "1.0.8"
+    },
+    "config": {
+      "system_prompt": "Use the terminal tool to inspect the local repository and fix the user-reported issue. At the start run this dependency preflight in /workspace/repo: /opt/miniconda3/envs/testbed/bin/python -c \"import erfa, numpy, pytest; import astropy.modeling; print('testbed ready')\". Use /opt/miniconda3/envs/testbed/bin/python for every Python command and for pytest (python -m pytest). This testbed already has the benchmark dependencies. Do not install dependencies or use external sources. If a runtime check cannot run, continue reading and editing the source and explain the verification limitation at finish. Keep terminal output short, edit the implementation in the workspace, leave tests unchanged, and call finish when done. For a function call, return only the tool call with its name and argument object."
+    }
+  },
+  "tools": [
+    {
+      "name": "terminal",
+      "implementation": {
+        "id": "agents/openhands/tools/terminal",
+        "version": "1.0.8"
+      },
+      "config": {}
+    },
+    {
+      "name": "finish",
+      "implementation": {
+        "id": "agents/openhands/tools/finish",
+        "version": "1.0.8"
+      },
+      "config": {}
+    }
+  ],
+  "scoring": {
+    "enabled": true
+  },
+  "backend": {
+    "implementation": {
+      "id": "backends/docker",
+      "version": "1.0.0"
+    },
+    "resources": {
+      "cpu_cores": 1,
+      "memory_bytes": 4294967296,
+      "process_limit": 128,
+      "disk_bytes": 10737418240
+    }
+  },
+  "model": {
+    "endpoint": "http://127.0.0.1:8000/v1",
+    "model_id": "intern-s2-preview",
+    "credential_ref": "",
+    "source": "real",
+    "generation": {
+      "temperature": 0,
+      "top_p": 1,
+      "max_output_tokens": 8192,
+      "stop": []
+    },
+    "max_transport_retries": 0
+  },
+  "limits": {
+    "total_timeout_ms": 600000,
+    "finalize_reserve_ms": 180000,
+    "max_generations": 24,
+    "max_tool_calls": 24,
+    "max_total_output_tokens": 16384
+  },
+  "retry": {
+    "max_attempts": 1,
+    "initial_backoff_ms": 500,
+    "max_backoff_ms": 5000
+  },
+  "trajectory_retention_days": 7
+}
