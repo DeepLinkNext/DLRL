@@ -22,6 +22,7 @@ if [[ ! -d "$run/final" ]]; then
   mkdir -p "$tmp/actor/huggingface" "$tmp/final"
   "$env/bin/python" - "$model" "$actor" "$tmp" <<'PY'
 import json
+import re
 import shutil
 import sys
 from pathlib import Path
@@ -29,9 +30,19 @@ from pathlib import Path
 model, actor, tmp = map(Path, sys.argv[1:])
 view = tmp / "actor"
 hf = view / "huggingface"
-for p in sorted(actor.glob("model_world_size_8_rank_*.pt")):
-    (view / p.name).symlink_to(p)
-assert len(list(view.glob("model_world_size_8_rank_*.pt"))) == 8
+shards = {}
+world_sizes = set()
+for p in actor.glob("model_world_size_*_rank_*.pt"):
+    match = re.fullmatch(r"model_world_size_(\d+)_rank_(\d+)\.pt", p.name)
+    if match is None or not p.is_file():
+        raise ValueError(f"Invalid FSDP model shard: {p}")
+    world, rank = map(int, match.groups())
+    world_sizes.add(world)
+    shards[rank] = p
+if len(world_sizes) != 1 or set(shards) != set(range(next(iter(world_sizes)))):
+    raise ValueError(f"Incomplete or inconsistent FSDP model shards in {actor}")
+for p in shards.values():
+    (view / p.name).symlink_to(p.resolve())
 fsdp_config = actor / "fsdp_config.json"
 if fsdp_config.is_file():
     (view / fsdp_config.name).symlink_to(fsdp_config)

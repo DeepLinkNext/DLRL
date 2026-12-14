@@ -9,7 +9,7 @@ prefix=/mnt/shared-storage-gpfs2/shared-storage-ailab-llmfudan-02/jitao
 env="$prefix/envs/xtuner-gpu"
 export CUDA_HOME="$prefix/applications/cuda/cuda-12.8"
 export PATH="$env/bin:$CUDA_HOME/bin:$PATH"
-export PYTHONPATH="$code/frameworks/verl-0.9.1:$code/perf-deps/dapo-v091-transfer${PYTHONPATH:+:$PYTHONPATH}"
+export PYTHONPATH="${DLRL_VERL_V1_OVERLAY:+$DLRL_VERL_V1_OVERLAY:}$code/frameworks/verl-0.9.1:$code/perf-deps/dapo-v091-transfer${PYTHONPATH:+:$PYTHONPATH}"
 export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 PYTHONUNBUFFERED=1 TOKENIZERS_PARALLELISM=false
 
 exec "$env/bin/python" -m verl.trainer.main_ppo \
@@ -20,8 +20,8 @@ exec "$env/bin/python" -m verl.trainer.main_ppo \
   data.train_batch_size=128 data.gen_batch_size=1 data.max_prompt_length=2048 data.max_response_length=16384 \
   data.filter_overlong_prompts=true data.truncation=error \
   reward.reward_manager.name=dapo reward.custom_reward_function.path="$code/math_integer_reward.py" \
-  +reward.reward_kwargs.max_resp_len=16384 \
-  +reward.reward_kwargs.overlong_buffer_cfg='{enable:true,len:4096,penalty_factor:1.0,log:true}' \
+  +reward.reward_kwargs.max_resp_len="${DLRL_DAPO_RESPONSE_LENGTH:-16384}" \
+  +reward.reward_kwargs.overlong_buffer_cfg="{enable:true,len:${DLRL_DAPO_OVERLONG_BUFFER:-4096},penalty_factor:1.0,log:true}" \
   actor_rollout_ref.model.path="$model" actor_rollout_ref.model.use_remove_padding=false \
   +actor_rollout_ref.model.override_config.attn_implementation=sdpa \
   actor_rollout_ref.actor.strategy=fsdp2 actor_rollout_ref.actor.optim.lr=1e-6 \

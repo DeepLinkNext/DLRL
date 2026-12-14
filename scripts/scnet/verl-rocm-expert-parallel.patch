@@ -1,0 +1,11 @@
+--- a/verl/workers/rollout/vllm_rollout/utils.py
++++ b/verl/workers/rollout/vllm_rollout/utils.py
+@@ -244,7 +244,7 @@
+         # The engine came up on dummy weights, whose init zeroes integer buffers on
+         # ROCm -- including the expert-parallel routing maps, which no weight stream
+         # restores. Repair them before the reload so the rollout routes correctly.
+-        if torch.version.hip is not None:
++        if torch.version.hip is not None and self.model_runner.vllm_config.parallel_config.enable_expert_parallel:
+             from verl.utils.vllm.rocm_vllm_moe_expert_map import restore_moe_expert_maps
+ 
+             for model in self._iter_all_models():

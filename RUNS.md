@@ -513,3 +513,31 @@ Intern-S2 原 DAPO 尝试已完成两步更新，原始 loss 为 0.18873381、0.
 13:06，Gemma DAPO `45500688` 的两步 CE 为 0.088269、0.130321 nat/token，两步 RL loss 为 0.0486、−0.0830。Intern-S1-mini DAPO `46738299` 的两步 CE 为 0.327128、0.320899 nat/token，两步 RL loss 为 0.0883、0.1021。两条均写出两步 logits 和 step_2 checkpoint。
 
 13:10 Intern-S1-mini DAPO 的 CE 跑次已完成，120/128 → 120/128（0.00 pp），两训练步日志合计 3:31，16 题配对评测 3:17，端到端 11:16，约 1.50 H200 卡时。在本批完整结果中首次满足 30 分钟。最终权重已验证，续训优化器已清理。Gemma DAPO 复评补齐 processor 和 tokenizer 文件后用 1 张 H200 续跑 Eval `dlrl-h200-s2-gemma4-e2b-it-dapo-ce-eval-95587770`。
+
+## 11-26 910C 低卡两步里程碑
+
+Mac mini 矩阵目录为 `~/DLRL/dlrl-results/910c-milestone/matrix-910c-261126-091508-680e`。
+每组两次优化器步，固定 GSM8K test 16 题做训前训后评测，batch size 16，每题一次贪心解码，
+输出上限 8192 token。在线每步 4 道题、每题 4 个 rollout，训练回答上限 4096 token。
+DPO 每步 4 对离线偏好。REINFORCE++ 使用 Baseline 变体。执行计划、每组结果和日志由 Mac mini 收集。
+
+| 组合 | 卡数 | Worker PID | 训前 | 训后 | 变化 | 训练及导出 | 两侧评测 | 端到端 | NPU 卡时 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Qwen3.5-4B + DPO | 1 | 1861790 | 12/16 | 14/16 | +12.50 pp | 2:49 | 15:56 | 19:00 | 0.317 |
+
+DPO 两步 loss 为 0.693147、0.677517，chosen response CE 为 1.157685、1.091594 nats/token。
+两步 MFU 为 1.36%、2.79%，口径为优化步 MFU，排除 reference 预计算。每步保存一个回应位置的
+248320 个 FP32 logits。训练中保留一份续训断点。训测结束后核验最终权重存在、续训断点已清理。
+训前有 3 题达到输出上限，训后有 7 题达到输出上限。
+
+Qwen3.5-4B + GRPO 的单卡试跑在首次 Adam 更新初始化优化器状态时超显存。失败日志已保存。
+两卡重试 `dlrl-910c-qwen35-4b-grpo-261126-092233-fb4e` 在第一步完成反向与优化器调用，写出续训断点。
+第 1 步 Actor MFU 为 2.86%，rollout 253.3 秒，Actor 更新 70.2 秒。第一步组内优势和梯度范数均为 0。
+
+第 2 步 Actor loss 为 0.030344，梯度范数为 1.161679，Actor MFU 为 2.98%。
+两步 response CE 为 0.323069、0.264067，两个全词表 logits 文件均已写出。
+完整续训断点只剩 step 2。step 1 目录只剩数据迭代状态。
+
+## 11-29 910B2 Qwen3-4B + GRPO Actor MFU
+
+`dlrl-910b2-qwen3-4b-grpo-mfu-r3` 在单节点 8 张昇腾 910B2 上完成 4 步 GRPO。第 1 步预热为 17.45%，第 2–4 步分别为 23.53%、24.34%、25.40%，预热后中位数为 **24.34%**。训练进度达到 4/4 后运行时退出清理卡住，保存指标后释放了全部 8 卡。配置、提交命令与逐步指标见 [910B2 Qwen3-4B GRPO 基准](ascend/benchmarks/qwen3-4b-grpo-910b2/README.md)。

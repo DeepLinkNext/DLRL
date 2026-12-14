@@ -11,6 +11,8 @@ batch_size=128
 rollout_tp=1
 use_kl_loss=false
 attention=sdpa
+gpus=${DLRL_VERL_GPUS:-8}
+[[ "$gpus" =~ ^(1|2|8)$ ]]
 case "$family" in
   qwen)
     model_args+=(+actor_rollout_ref.actor.fsdp_config.wrap_policy.transformer_layer_cls_to_wrap='[Qwen3_5DecoderLayer,Qwen3_5VisionBlock]')
@@ -42,6 +44,11 @@ case "$family" in
     ;;
   *) exit 2 ;;
 esac
+if (( gpus < 8 )); then
+  [[ "$family" == qwen || "$family" == intern ]]
+  model_args+=(actor_rollout_ref.actor.fsdp_config.param_offload=true actor_rollout_ref.actor.fsdp_config.optimizer_offload=true)
+  model_args+=(actor_rollout_ref.actor.use_torch_compile=false actor_rollout_ref.rollout.enforce_eager=true)
+fi
 env_prefix=/mnt/shared-storage-gpfs2/shared-storage-ailab-llmfudan-02/jitao/envs/xtuner-gpu
 verl_source=/mnt/shared-storage-gpfs2/shared-storage-ailab-llmfudan-02/sunzhichao/code/Vision-OPD
 verl_commit=c2e345fcab10c806ba83e2ec6e1e246d73e7aba2
@@ -61,7 +68,6 @@ batch_size=${DLRL_MATH_BATCH:-$batch_size}
 rollout_tp=${DLRL_ROLLOUT_TP:-$rollout_tp}
 train_data=${DLRL_MATH_TRAIN_DATA:-$code_dir/data/math-train.parquet}
 dev_data=${DLRL_MATH_DEV_DATA:-$code_dir/data/math-dev.parquet}
-gpus=8
 train_dir="$run/resume"
 final_dir="$run/final"
 test -s "$model/config.json"

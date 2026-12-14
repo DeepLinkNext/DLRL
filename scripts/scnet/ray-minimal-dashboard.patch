@@ -1,0 +1,12 @@
+--- a/ray/_private/utils.py
++++ b/ray/_private/utils.py
+@@ -1134,6 +1134,9 @@
+     Unfortunately there doesn't seem to be a cleaner way to detect this other
+     than just blindly importing the relevant packages.
+     """
++    if os.environ.get("DLRL_SCNET_RAY_MINIMAL_DASHBOARD") == "1":
++        return ImportError("Full Ray dashboard disabled for this SCNet job")
++
+     try:
+         import ray.dashboard.optional_deps  # noqa: F401
+ 

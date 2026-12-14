@@ -1,0 +1,18 @@
+--- a/verl/model_merger/fsdp_model_merger.py
++++ b/verl/model_merger/fsdp_model_merger.py
+@@ -199,7 +199,14 @@
+                     # 2-D list, FSDP + TP
+                     raise NotImplementedError("FSDP + TP is not supported yet")
+             else:
+-                state_dict[key] = torch.cat(state_dict[key], dim=0)
++                shards = state_dict[key]
++                layer_scalar = key.endswith(".layer_scalar") and shards[0].shape == (1,)
++                if shards[0].ndim == 0 or layer_scalar:
++                    if any(not torch.equal(shards[0], shard) for shard in shards[1:]):
++                        raise ValueError(f"Replicated scalar {key} differs between FSDP ranks")
++                    state_dict[key] = shards[0]
++                else:
++                    state_dict[key] = torch.cat(shards, dim=0)
+ 
+         return state_dict
+ 

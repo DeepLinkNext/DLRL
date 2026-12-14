@@ -1,0 +1,10 @@
+--- a/_fsdp_param.py
++++ b/_fsdp_param.py
+@@ -671,6 +671,7 @@
+         # prefer to reshard before upcasting the gradient to save memory
+         if (
+             self.reduce_dtype is None
++            or not hasattr(self, "_unsharded_param")
+             or self._unsharded_param.grad is None
+             or self._unsharded_param.grad.dtype == self.reduce_dtype
+         ):

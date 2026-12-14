@@ -1,0 +1,23 @@
+--- a/base.py
++++ b/base.py
+@@ -565,6 +565,20 @@
+             and input_ids is not None
+             and inputs_embeds is None
+         ):
++            # Preserve token IDs for Gemma 4's per-layer embedding lookup
++            # before converting them into scaled input embeddings.
++            if (
++                self.model_config.hf_config.model_type == "gemma4"
++                and self.model_config.get_multimodal_config().language_model_only
++                and self.text_config.hidden_size_per_layer_input
++            ):
++                image, video, audio = self.model.get_placeholder_mask(input_ids, None)
++                input_ids = torch.where(
++                    image | video | audio, self.text_config.pad_token_id, input_ids
++                )
++                kwargs["per_layer_inputs"] = (
++                    self.model.language_model.get_per_layer_inputs(input_ids, None)
++                )
+             inputs_embeds = self.embed_input_ids(input_ids)
+             input_ids = None
+ 

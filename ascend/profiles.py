@@ -22,6 +22,10 @@ class Model:
 
 
 MODELS = {
+    "qwen3-0.6b": Model(
+        "Qwen/Qwen3-0.6B", ("Qwen3ForCausalLM",),
+        ("Qwen3DecoderLayer",), "qwen",
+    ),
     "qwen3-4b": Model(
         "Qwen/Qwen3-4B", ("Qwen3ForCausalLM",),
         ("Qwen3DecoderLayer",), "qwen",
@@ -36,7 +40,7 @@ MODELS = {
     ),
     "intern-s2-preview": Model(
         "internlm/Intern-S2-Preview", ("InternS2PreviewForConditionalGeneration",),
-        ("InternS2PreviewDecoderLayer",), "intern", tp=2, trust_code=True,
+        ("InternS2PreviewDecoderLayer",), "intern", tp=2, trust_code=True, attention="eager",
     ),
     "glm47-flash": Model(
         "zai-org/GLM-4.7-Flash", ("Glm4MoeLiteForCausalLM",),

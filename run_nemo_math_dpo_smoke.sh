@@ -4,8 +4,10 @@ code=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 model=${1:?pass the Qwen3.5-4B snapshot}
 pairs=${2:?pass the preference JSONL}
 out=${3:?pass the dedicated output directory}
+shift 3
 save_final=${DLRL_DPO_SAVE_FINAL:-0}
 requested_steps=${DLRL_DPO_STEPS:-0}
+gpus=${DLRL_DPO_GPUS:-4}
 [[ "$requested_steps" =~ ^[0-9]+$ ]]
 env="$code/frameworks/envs/dlrl-nemo-rl-v080"
 source_dir="$code/frameworks/nemo-rl-v0.8.0"
@@ -30,15 +32,16 @@ mkdir -p "$out"
 exec 9>"$out/run.lock"
 flock -n 9
 
-"$env/driver/bin/python" - "$pairs" "$out" "$save_final" "$requested_steps" <<'PY'
+"$env/driver/bin/python" - "$pairs" "$out" "$save_final" "$requested_steps" "$gpus" <<'PY'
 import json
 import sys
 from pathlib import Path
 
 import torch
 
-assert torch.cuda.device_count() == 4
-assert all(torch.cuda.get_device_capability(i) == (9, 0) for i in range(4))
+gpus = int(sys.argv[5])
+assert torch.cuda.device_count() == gpus
+assert all(torch.cuda.get_device_capability(i) == (9, 0) for i in range(gpus))
 pairs = [json.loads(line) for line in Path(sys.argv[1]).read_text().splitlines()]
 assert len({row["id"] for row in pairs}) == len(pairs)
 if sys.argv[3] == "1":
@@ -74,9 +77,10 @@ cd "${DLRL_NEMO_OVERLAY:-$source_dir}"
   "policy.model_name=$model" "policy.tokenizer.name=$model" \
   policy.train_global_batch_size=4 policy.train_micro_batch_size=1 \
   "policy.max_total_sequence_length=${DLRL_DPO_MAX_LENGTH:-18432}" policy.automodel_cfg.activation_checkpointing=true \
-  cluster.gpus_per_node=4 "dpo.max_num_steps=$steps" dpo.val_global_batch_size=4 dpo.val_batches=1 \
+  "cluster.gpus_per_node=$gpus" "dpo.max_num_steps=$steps" dpo.val_global_batch_size=4 dpo.val_batches=1 \
   dpo.val_at_start=false dpo.val_at_end=true "${checkpoint_args[@]}" \
   data.train.dataset_name=PreferenceDataset "+data.train.data_path=$out/train.jsonl" \
-  data.validation.dataset_name=PreferenceDataset "+data.validation.data_path=$out/dev.jsonl" \
-  "logger.log_dir=$out/logs" 2>&1 | tee "$out/trainer.log"
+  data.validation.dataset_name=PreferenceDataset data.validation.split=train \
+  "+data.validation.data_path=$out/dev.jsonl" \
+  "logger.log_dir=$out/logs" "$@" 2>&1 | tee "$out/trainer.log"
 touch "$out/smoke.done"

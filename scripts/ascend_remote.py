@@ -11,6 +11,7 @@ import shlex
 import subprocess
 import tarfile
 import tempfile
+import time
 
 from launch import ROOT, SSH, checked, collect, remote, write_json
 
@@ -20,6 +21,16 @@ def absolute_path(value):
     if not path.is_absolute() or path == PurePosixPath("/") or ".." in path.parts:
         raise ValueError(f"Expected an absolute remote path: {value}")
     return str(path)
+
+
+def devices_for(config, model, algorithm):
+    device_key = "dpo_devices" if algorithm == "DPO" else "devices"
+    devices = int(config.get(f"{device_key}_by_model", {}).get(
+        model, config.get(device_key, 4 if algorithm == "DPO" else 8),
+    ))
+    if devices <= 0:
+        raise ValueError("device count must be positive")
+    return devices
 
 
 def profile(path, model, algorithm):
@@ -72,7 +83,7 @@ def source_bundle(archive):
 
 
 def stage(host, run):
-    setup = 'set -eu; mkdir -p "$(dirname "$1")"; mkdir -- "$1"; mkdir -- "$1/source"; tar -xf - -C "$1/source"'
+    setup = 'set -eu; mkdir -p "$(dirname "$1")"; mkdir -- "$1"; mkdir -- "$1/source"; tar -xzf - -C "$1/source"'
     command = shlex.join(["bash", "-c", setup, "dlrl-stage", run])
     with tempfile.TemporaryFile() as archive:
         source_bundle(archive)
@@ -82,11 +93,16 @@ def stage(host, run):
 
 SUBMIT = """set -eu
 run=$1
-shift
+queue_port=$2
+lock_root=$3
+shift 3
 entry="$run/entry.sh"
 umask 077
 {
-    printf '#!/usr/bin/env bash\\nexec'
+    printf '#!/usr/bin/env bash\\n'
+    if [[ -n "$queue_port" ]]; then printf 'export DLRL_ASCEND_QUEUE_PORT=%q\\n' "$queue_port"; fi
+    if [[ -n "$lock_root" ]]; then printf 'export DLRL_ASCEND_LOCK_ROOT=%q\\n' "$lock_root"; fi
+    printf 'exec'
     printf ' %q' bash "$run/source/scripts/ascend_worker.sh" "$run" "$@"
     printf '\\n'
 } > "$entry"
@@ -108,8 +124,16 @@ fi
 """
 
 
+def read_worker(host, script, *args):
+    for attempt in range(3):
+        response = remote(host, script, *args)
+        if response.returncode != 255 or attempt == 2:
+            return checked(response)
+        time.sleep(5)
+
+
 def status(job):
-    result = checked(remote(job["host"], STATUS, job["remote_output"], job["id"])).strip()
+    result = read_worker(job["host"], STATUS, job["remote_output"], job["id"]).strip()
     if result not in {"Inqueue", "Running", "Succeeded", "Failed", "Stopped", "Cancelled", "Canceled"}:
         raise ValueError(f"Unrecognized job state for {job['id']}: {result}")
     return job["id"], result
@@ -124,6 +148,7 @@ def run(chip, model, algorithm, argv):
     modes.add_argument("--collect", type=Path, metavar="DIR")
     parser.add_argument("--config", type=Path, default=Path.home() / ".config" / "dlrl" / f"{chip}.json")
     parser.add_argument("--ssh-host", help="override the profile's SSH alias")
+    parser.add_argument("--transfer-queue-port", type=int, help="isolated local Ray and TransferQueue ports on 910C")
     parser.add_argument("--visible-devices", help="comma-separated IDs for an already allocated worker")
     parser.add_argument("--output-root", type=Path, default=Path.cwd() / "dlrl-results")
     args = parser.parse_args(argv)
@@ -132,14 +157,19 @@ def run(chip, model, algorithm, argv):
         job = json.loads((directory / "job.json").read_text())
         if job.get("scheduler") == "volcano":
             return collect_volcano(directory, job)
+        job.setdefault("framework", "trl" if job["algorithm"] == "DPO" else "verl")
+        job.setdefault("worker_uri", f"ssh://{job['host']}{job['remote_output']}")
+        write_json(directory / "job.json", job)
         return collect(directory, status)
 
     config, checkpoint, pairs = profile(args.config, model, algorithm)
     host = args.ssh_host or config.get("ssh_host", "PJT-D")
-    devices = int(config.get("dpo_devices", 4) if algorithm == "DPO" else config.get("devices", 8))
-    if devices <= 0:
-        raise ValueError("device count must be positive")
+    devices = devices_for(config, model, algorithm)
     scheduler = config["scheduler"]
+    if args.transfer_queue_port is not None and (
+        chip != "910C" or scheduler != "worker" or algorithm == "DPO" or not 1024 <= args.transfer_queue_port < 65535
+    ):
+        parser.error("--transfer-queue-port requires an online 910C worker run and two consecutive valid ports")
     if scheduler == "volcano" and chip != "910B2":
         raise ValueError("The configured Volcano runtime targets 910B2")
     visible = args.visible_devices or config.get("visible_devices", "")
@@ -154,17 +184,25 @@ def run(chip, model, algorithm, argv):
     output = str(PurePosixPath(config["run_root"]) / name)
     job = {"host": host, "scheduler": scheduler, "chip": chip, "name": name, "model": model,
            "algorithm": algorithm, "devices": devices, "remote_output": output,
-           "steps": 2, "evaluation_questions": 16, "checkpoint": checkpoint, "data": config["data"]}
+           "steps": 2, "evaluation_questions": 16, "evaluation_batch_size": 16, "evaluation_rollouts": 1,
+           "evaluation_temperature": 0.0, "checkpoint": checkpoint, "data": config["data"]}
+    job["framework"] = "trl" if algorithm == "DPO" else "verl"
+    if scheduler == "worker":
+        job["worker_uri"] = f"ssh://{host}{output}"
     if visible:
         job["visible_devices"] = visible
     tuning = config.get("online", {}).get(model, {}) if algorithm != "DPO" else {}
     flags = {
         "batch": "--batch", "response_tokens": "--response-tokens", "rollout_tp": "--rollout-tp",
+        "rollouts": "--rollouts", "save_every": "--save-every",
         "max_num_seqs": "--max-num-seqs", "rollout_memory": "--rollout-memory",
     }
     online_args = []
     for key, value in tuning.items():
-        if key == "offload" and isinstance(value, bool):
+        if key == "fsdp_cpu_offload" and isinstance(value, bool):
+            if value:
+                online_args.append("--fsdp-cpu-offload")
+        elif key == "offload" and isinstance(value, bool):
             online_args.append("--offload" if value else "--no-offload")
         else:
             online_args.extend([flags[key], str(value)])
@@ -172,6 +210,8 @@ def run(chip, model, algorithm, argv):
             online_args.extend(["--mini-batch", str(value)])
     if tuning:
         job["online"] = tuning
+    if args.transfer_queue_port:
+        job["transfer_queue_port"] = args.transfer_queue_port
     if scheduler == "volcano":
         job["volcano"] = config["volcano"]
         job.pop("host")
@@ -182,8 +222,9 @@ def run(chip, model, algorithm, argv):
                    devices, checkpoint, config["data"], pairs, visible, *online_args]
     if scheduler == "volcano":
         return submit_volcano(args, job, worker_args)
-    print(checked(remote(host, CHECK, config["run_root"], config["environment"],
-                         checkpoint, config["data"], pairs)).strip(), flush=True)
+    lock_root = absolute_path(config["worker_lock_root"]) if config.get("worker_lock_root") else ""
+    print(read_worker(host, CHECK, config["run_root"], config["environment"],
+                      checkpoint, config["data"], pairs).strip(), flush=True)
     if args.check:
         return 0
 
@@ -193,7 +234,7 @@ def run(chip, model, algorithm, argv):
     write_json(receipt, job)
     print(f"Receipt: {receipt}", flush=True)
     stage(host, output)
-    response = checked(remote(host, SUBMIT, output, config["environment"], *worker_args))
+    response = checked(remote(host, SUBMIT, output, args.transfer_queue_port or "", lock_root, config["environment"], *worker_args))
     job_id = response.strip()
     if not job_id.isdigit():
         raise ValueError(f"Submission did not return a job ID. Receipt: {receipt}")

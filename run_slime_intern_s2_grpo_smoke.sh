@@ -58,12 +58,18 @@ if [[ ! -s "$ref/latest_checkpointed_iteration.txt" ]]; then
   mv -T "$stage" "$ref"
 fi
 
-ray start --head --node-ip-address 127.0.0.1 --num-gpus 8 \
-  --disable-usage-stats --dashboard-host=127.0.0.1 --dashboard-port=8265
+ray_address=${DLRL_SLIME_RAY_ADDRESS:-http://127.0.0.1:8265}
+if [[ -z ${DLRL_SLIME_RAY_ADDRESS:-} ]]; then
+  ray start --head --node-ip-address 127.0.0.1 --num-gpus 8 \
+    --disable-usage-stats --dashboard-host=127.0.0.1 --dashboard-port=8265
+fi
 save_args=()
 batch_size=${DLRL_SLIME_BATCH:-32}
 estimator=${DLRL_SLIME_ESTIMATOR:-grpo}
 objective_args=(--advantage-estimator "$estimator")
+if [[ -n ${DLRL_SLIME_REWARD_PATH:-} ]]; then
+  objective_args+=(--custom-rm-path "$DLRL_SLIME_REWARD_PATH")
+fi
 train_env_args=()
 if [[ -n ${DLRL_SLIME_TRAIN_OVERLAY:-} ]]; then
   train_pythonpath="$DLRL_SLIME_TRAIN_OVERLAY:$source_dir:$megatron:$code"
@@ -79,10 +85,12 @@ if [[ ${DLRL_SLIME_DAPO:-0} == 1 ]]; then
     --custom-rm-path record_slime_logits.dapo_reward)
 fi
 if [[ ${DLRL_SLIME_SAVE_FINAL:-0} == 1 ]]; then
-  save_args=(--save "$out/resume" --save-interval "$rollouts" --save-hf "$out/final")
+  save_args=(--save "$out/resume" --save-interval "${DLRL_SLIME_SAVE_INTERVAL:-$rollouts}" --save-hf "$out/final")
 fi
-ray job submit --address=http://127.0.0.1:8265 -- python3 train.py \
-  --actor-num-nodes 1 --actor-num-gpus-per-node 8 --colocate \
+ray job submit --address="$ray_address" -- env "PYTHONPATH=$PYTHONPATH" \
+  "DLRL_SLIME_SOURCE=$source_dir" "DLRL_TRAIN_SECONDS=${DLRL_TRAIN_SECONDS:-18000}" \
+  "$prefix/bin/python" "${DLRL_SLIME_TRAIN_ENTRY:-train.py}" \
+  --actor-num-nodes "${DLRL_SLIME_NODES:-1}" --actor-num-gpus-per-node 8 --colocate \
   "${MODEL_ARGS[@]}" --hf-checkpoint "$model" --ref-load "$ref" --model-name qwen3_5_moe \
   --prompt-data "$train_data" --input-key prompt --label-key label \
   --apply-chat-template --rollout-shuffle --rm-type deepscaler \

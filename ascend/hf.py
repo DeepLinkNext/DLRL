@@ -1,7 +1,7 @@
 """Load the text policy from the same original HF checkpoint as rollout."""
 
 
-def load_policy(checkpoint, profile, **kwargs):
+def load_policy(checkpoint, profile, *, attention=None, empty=False, **kwargs):
     from transformers import AutoConfig, AutoModelForCausalLM, AutoModelForImageTextToText
 
     config = AutoConfig.from_pretrained(checkpoint, trust_remote_code=profile.trust_code, local_files_only=True)
@@ -11,9 +11,15 @@ def load_policy(checkpoint, profile, **kwargs):
     if profile.family == "intern":
         has_vision = "AutoModelForImageTextToText" in getattr(config, "auto_map", {})
     cls = AutoModelForImageTextToText if has_vision else AutoModelForCausalLM
+    if empty:
+        from accelerate import init_empty_weights
+
+        with init_empty_weights(include_buffers=False):
+            return cls.from_config(config, trust_remote_code=profile.trust_code,
+                                   attn_implementation=attention or profile.attention, **kwargs)
     return cls.from_pretrained(
         checkpoint, config=config, trust_remote_code=profile.trust_code,
-        local_files_only=True, attn_implementation=profile.attention, **kwargs,
+        local_files_only=True, attn_implementation=attention or profile.attention, **kwargs,
     )
 
 

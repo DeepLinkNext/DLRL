@@ -1,0 +1,121 @@
+{
+  "apiVersion": "batch.volcano.sh/v1alpha1",
+  "kind": "Job",
+  "metadata": {
+    "name": "dlrl-910b2-qwen3-4b-grpo-mfu-r3",
+    "namespace": "llm-test"
+  },
+  "spec": {
+    "minAvailable": 1,
+    "schedulerName": "volcano",
+    "queue": "default",
+    "maxRetry": 0,
+    "tasks": [
+      {
+        "name": "train",
+        "replicas": 1,
+        "template": {
+          "spec": {
+            "restartPolicy": "Never",
+            "automountServiceAccountToken": false,
+            "activeDeadlineSeconds": 7200,
+            "nodeSelector": {
+              "node.kubernetes.io/npu.chip.name": "910B2",
+              "accelerator-type": "module-910b-8",
+              "host-arch": "huawei-arm"
+            },
+            "imagePullSecrets": [
+              {
+                "name": "registry-pjlab"
+              }
+            ],
+            "volumes": [
+              {
+                "name": "source",
+                "configMap": {
+                  "name": "dlrl-910b2-source-1126"
+                }
+              },
+              {
+                "name": "frozen",
+                "configMap": {
+                  "name": "dlrl-910b2-gsm8k-2step16-v1"
+                }
+              },
+              {
+                "name": "runs",
+                "persistentVolumeClaim": {
+                  "claimName": "a3-weight-share",
+                  "readOnly": true
+                }
+              },
+              {
+                "name": "shm",
+                "emptyDir": {
+                  "medium": "Memory",
+                  "sizeLimit": "32Gi"
+                }
+              },
+              {
+                "name": "work",
+                "emptyDir": {}
+              }
+            ],
+            "containers": [
+              {
+                "name": "train",
+                "image": "registry2.d.pjlab.org.cn/ccr-huawei-infer/vllm-ascend:v0.30.0rc1-a2",
+                "command": [
+                  "bash",
+                  "-lc",
+                  "set -euo pipefail\numask 077\nulimit -c 0\nbase=/shared/jitao-dlrl-910b2-20261126\ntest -s /frozen/train.parquet\ntest -s /frozen/dev.parquet\ntest -f \"$base/wheels/.ready\"\nmkdir -p /tmp/dlrl /work/qwen3-4b-grpo-mfu\ntar -xzf /source/dlrl.tar.gz -C /tmp/dlrl\ntest -s /tmp/dlrl/math_integer_reward.py\npython -m venv --system-site-packages /tmp/dlrl-venv\nexport PATH=/tmp/dlrl-venv/bin:$PATH\npython -m pip install --no-index --no-deps \"$base\"/wheels/*.whl\nmodel=/shared/Qwen3-4B\nif ! test -s \"$model/config.json\"; then\n    model=/work/Qwen3-4B\n    HF_ENDPOINT=https://hf-mirror.com HF_HUB_DISABLE_XET=1 timeout 900 python - \"$model\" <<'DOWNLOAD_MODEL'\nimport sys\nfrom huggingface_hub import snapshot_download\nsnapshot_download(\n    \"Qwen/Qwen3-4B\",\n    revision=\"1cfa9a7208912126459214e8b04321603b3df60c\",\n    local_dir=sys.argv[1],\n    allow_patterns=[\"*.json\", \"*.safetensors\", \"*.jinja\", \"merges.txt\", \"vocab*\"],\n)\nDOWNLOAD_MODEL\nfi\nexport HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 OMP_NUM_THREADS=4 PYTHONUNBUFFERED=1\nexport HCCL_CONNECT_TIMEOUT=1500 RAY_EXPERIMENTAL_NOSET_ASCEND_RT_VISIBLE_DEVICES=1\nexport VERL_FILE_LOGGER_PATH=/work/qwen3-4b-grpo-mfu/benchmark-metrics.jsonl\nnpu-smi info -m\npython - \"$model\" <<'PREFLIGHT'\nimport importlib.metadata\nimport os\nimport json\nimport sys\nfrom pathlib import Path\nimport torch\nimport torch_npu\nfrom verl.utils.flops_counter import get_device_flops\n\ncheckpoint = Path(sys.argv[1])\nconfig = json.loads((checkpoint / \"config.json\").read_text())\nassert config[\"model_type\"] == \"qwen3\"\nnames = [torch.npu.get_device_name(i) for i in range(torch.npu.device_count())]\nassert len(names) == 8, names\nassert importlib.metadata.version(\"verl\").split(\"+\")[0] == \"0.9.1\"\npeak = get_device_flops(device_name=names[0])\nassert 0 < peak < float(\"inf\"), names\nprint(json.dumps({\"devices\": names, \"verl_peak_tflops_per_device\": peak}), flush=True)\n# The standalone hardware probe creates no resources that require Python shutdown.\nos._exit(0)\nPREFLIGHT\ncd /tmp/dlrl\nexec python -m verl.trainer.main_ppo 'trainer.device=\"npu\"' trainer.use_v1=true 'trainer.v1.trainer_mode=\"sync\"' trainer.nnodes=1 trainer.n_gpus_per_node=8 'trainer.logger=[\"console\",\"file\"]' 'trainer.project_name=\"DLRL\"' 'trainer.experiment_name=\"qwen3-4b-grpo-mfu\"' trainer.total_training_steps=4 'trainer.default_local_dir=\"/work/qwen3-4b-grpo-mfu/resume\"' 'trainer.resume_mode=\"auto\"' trainer.save_freq=-1 trainer.max_actor_ckpt_to_keep=1 trainer.val_before_train=false trainer.test_freq=-1 'trainer.rollout_data_dir=\"/work/qwen3-4b-grpo-mfu/rollout\"' 'data.train_files=\"/frozen/train.parquet\"' 'data.val_files=\"/frozen/dev.parquet\"' data.seed=427 data.train_batch_size=32 data.max_prompt_length=2048 data.max_response_length=2048 data.filter_overlong_prompts=true 'data.truncation=\"error\"' data.trust_remote_code=false '++data.apply_chat_template_kwargs={enable_thinking:true}' 'algorithm.adv_estimator=\"grpo\"' algorithm.use_kl_in_reward=false algorithm.rollout_correction.bypass_mode=false reward.custom_reward_function.path=/tmp/dlrl/math_integer_reward.py 'reward.custom_reward_function.name=\"compute_score\"' actor_rollout_ref.model.path=\"$model\" actor_rollout_ref.model.trust_remote_code=false actor_rollout_ref.model.use_remove_padding=true actor_rollout_ref.model.enable_gradient_checkpointing=true '++actor_rollout_ref.model.override_config.attn_implementation=\"sdpa\"' 'actor_rollout_ref.actor.strategy=\"fsdp2\"' actor_rollout_ref.actor.ppo_mini_batch_size=32 actor_rollout_ref.actor.ppo_micro_batch_size_per_gpu=1 actor_rollout_ref.actor.optim.lr=1e-06 actor_rollout_ref.actor.clip_ratio_low=0.2 actor_rollout_ref.actor.clip_ratio_high=0.28 actor_rollout_ref.actor.use_kl_loss=false actor_rollout_ref.actor.use_torch_compile=false actor_rollout_ref.actor.fsdp_config.use_torch_compile=false actor_rollout_ref.actor.fsdp_config.param_offload=false actor_rollout_ref.actor.fsdp_config.optimizer_offload=false '++actor_rollout_ref.actor.fsdp_config.wrap_policy.transformer_layer_cls_to_wrap=[\"Qwen3DecoderLayer\"]' 'actor_rollout_ref.actor.checkpoint.save_contents=[\"model\",\"optimizer\",\"extra\"]' 'actor_rollout_ref.rollout.name=\"vllm\"' actor_rollout_ref.rollout.tensor_model_parallel_size=1 'actor_rollout_ref.rollout.dtype=\"bfloat16\"' actor_rollout_ref.rollout.enforce_eager=true actor_rollout_ref.rollout.gpu_memory_utilization=0.3 actor_rollout_ref.rollout.n=4 actor_rollout_ref.rollout.temperature=0.7 actor_rollout_ref.rollout.top_p=0.95 actor_rollout_ref.rollout.max_num_seqs=64 actor_rollout_ref.rollout.max_num_batched_tokens=8192 actor_rollout_ref.rollout.max_model_len=4096 actor_rollout_ref.rollout.enable_chunked_prefill=true actor_rollout_ref.rollout.enable_prefix_caching=true actor_rollout_ref.rollout.calculate_log_probs=true actor_rollout_ref.rollout.log_prob_micro_batch_size_per_gpu=1 'actor_rollout_ref.rollout.logprobs_mode=\"processed_logprobs\"' '++actor_rollout_ref.rollout.engine_kwargs.vllm.generation_config=\"vllm\"' actor_rollout_ref.actor.use_dynamic_bsz=true actor_rollout_ref.actor.ppo_max_token_len_per_gpu=6144 actor_rollout_ref.rollout.log_prob_use_dynamic_bsz=true actor_rollout_ref.rollout.log_prob_max_token_len_per_gpu=6144\n"
+                ],
+                "resources": {
+                  "requests": {
+                    "cpu": "24",
+                    "memory": "160Gi",
+                    "huawei.com/Ascend910": "8",
+                    "ephemeral-storage": "256Gi"
+                  },
+                  "limits": {
+                    "huawei.com/Ascend910": "8"
+                  }
+                },
+                "volumeMounts": [
+                  {
+                    "name": "source",
+                    "mountPath": "/source",
+                    "readOnly": true
+                  },
+                  {
+                    "name": "frozen",
+                    "mountPath": "/frozen",
+                    "readOnly": true
+                  },
+                  {
+                    "name": "runs",
+                    "mountPath": "/shared",
+                    "readOnly": true
+                  },
+                  {
+                    "name": "shm",
+                    "mountPath": "/dev/shm"
+                  },
+                  {
+                    "name": "work",
+                    "mountPath": "/work"
+                  }
+                ]
+              }
+            ]
+          },
+          "metadata": {
+            "labels": {
+              "app": "dlrl-910b2-qwen3-4b-grpo-mfu-r3"
+            }
+          }
+        }
+      }
+    ]
+  }
+}

@@ -1,0 +1,57 @@
+diff --git a/slime/backends/megatron_utils/hf_to_megatron/qwen3_5.py b/slime/backends/megatron_utils/hf_to_megatron/qwen3_5.py
+--- a/slime/backends/megatron_utils/hf_to_megatron/qwen3_5.py
++++ b/slime/backends/megatron_utils/hf_to_megatron/qwen3_5.py
+@@ -46,7 +46,6 @@
+ 
+     mtp_match = re.fullmatch(r"mtp\.layers\.(\d+)\.(.+)", name)
+     if mtp_match:
+-        is_mtp = True
+         mtp_layer, rest = mtp_match.groups()
+         direct_mtp = {
+             "eh_proj.weight": "mtp.fc.weight",
+@@ -60,7 +59,6 @@
+         name = f"decoder.layers.{mtp_layer}." + rest
+         hf_layer_prefix = f"mtp.layers.{mtp_layer}"
+     else:
+-        is_mtp = False
+         layer_match = re.fullmatch(r"decoder\.layers\.(\d+)\.(.+)", name)
+         if not layer_match:
+             raise KeyError(f"Unsupported Qwen3.5 Megatron parameter {name!r}")
+@@ -120,20 +118,24 @@
+     expert_match = re.fullmatch(r"mlp\.experts\.linear_fc([12])(?:\.weight)?(\d+)?", rest)
+     if expert_match:
+         projection, expert_idx = expert_match.groups()
+-        if is_mtp and expert_idx is not None:
+-            prefix = f"{hf_layer_prefix}.mlp.experts.{expert_idx}"
+-            if projection == "1":
+-                return torch.cat(
+-                    (
+-                        reader.get_tensor(f"{prefix}.gate_proj.weight"),
+-                        reader.get_tensor(f"{prefix}.up_proj.weight"),
+-                    ),
+-                    dim=0,
+-                )
+-            return reader.get_tensor(f"{prefix}.down_proj.weight")
+         suffix = "gate_up_proj" if projection == "1" else "down_proj"
+-        tensor = reader.get_tensor(f"{hf_layer_prefix}.mlp.experts.{suffix}")
+-        return tensor if expert_idx is None else tensor[int(expert_idx)].contiguous()
++        experts = f"{hf_layer_prefix}.mlp.experts"
++        packed = f"{experts}.{suffix}"
++        if packed in reader:
++            tensor = reader.get_tensor(packed)
++            return tensor if expert_idx is None else tensor[int(expert_idx)].contiguous()
++
++        def read_expert(index):
++            prefix = f"{experts}.{index}"
++            if projection == "2":
++                return reader.get_tensor(f"{prefix}.down_proj.weight")
++            gate = reader.get_tensor(f"{prefix}.gate_proj.weight")
++            up = reader.get_tensor(f"{prefix}.up_proj.weight")
++            return torch.cat((gate, up), dim=0)
++
++        if expert_idx is not None:
++            return read_expert(int(expert_idx))
++        return torch.stack([read_expert(i) for i in range(text_config.num_experts)])
+ 
+     shared_mapping = {
+         "mlp.shared_experts.linear_fc1.weight": ("gate_proj.weight", "up_proj.weight"),

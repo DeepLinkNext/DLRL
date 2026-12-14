@@ -1,0 +1,19 @@
+--- a/vllm_hcu/ops/gemma_rms_norm.py
++++ b/vllm_hcu/ops/gemma_rms_norm.py
+@@ -52,15 +52,4 @@
+                     x, residual, self.weight, self.variance_epsilon
+                 )
+                 return x, residual
+-        else:
+-            if torch.compiler.is_compiling():
+-                return self.forward_native(x, residual)
+-            if not getattr(self, "_is_compiled", False):
+-                self._forward_static_no_residual = torch.compile(  # type: ignore
+-                    self._forward_static_no_residual
+-                )
+-                self._forward_static_with_residual = torch.compile(  # type: ignore
+-                    self._forward_static_with_residual
+-                )
+-                self._is_compiled = True
+-            return self.forward_native(x, residual)
++        return self.forward_native(x, residual)

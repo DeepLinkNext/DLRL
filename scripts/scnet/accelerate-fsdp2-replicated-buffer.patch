@@ -1,0 +1,41 @@
+--- a/accelerate/utils/fsdp_utils.py
++++ b/accelerate/utils/fsdp_utils.py
+@@ -483,6 +483,10 @@
+     # Model was previously copied to meta device
+     meta_sharded_sd = model.state_dict()
+     sharded_sd = {}
++    buffers = {
++        name.replace("_checkpoint_wrapped_module.", "")
++        for name, _ in model.named_buffers(remove_duplicate=False)
++    }
+ 
+     # Rank 0 distributes the full state dict to other ranks
+     def _infer_parameter_dtype(model, param_name, empty_param):
+@@ -518,6 +522,13 @@
+                     f"Full state dict has {len(full_sd)} keys, sharded has {len(meta_sharded_sd)} keys."
+                 )
+             full_param = full_sd[param_name]
++            if not isinstance(sharded_param, DTensor):
++                if param_name not in buffers:
++                    raise TypeError(f"Unsharded FSDP state is not a replicated buffer: {param_name}")
++                value = full_param.detach().to(device=accelerator.device, dtype=sharded_param.dtype)
++                dist.broadcast(value, src=0, group=dist.group.WORLD)
++                sharded_sd[param_name] = value
++                continue
+             device_mesh = sharded_param.device_mesh
+             full_param = full_param.detach().to(device_mesh.device_type)
+             if isinstance(full_param, DTensor):
+@@ -540,6 +551,13 @@
+     # We need this else to have a matching `broadcast` for all of the ranks, else we deadlock
+     else:
+         for param_name, sharded_param in meta_sharded_sd.items():
++            if not isinstance(sharded_param, DTensor):
++                if param_name not in buffers:
++                    raise TypeError(f"Unsharded FSDP state is not a replicated buffer: {param_name}")
++                value = torch.empty(sharded_param.shape, device=accelerator.device, dtype=sharded_param.dtype)
++                dist.broadcast(value, src=0, group=dist.group.WORLD)
++                sharded_sd[param_name] = value
++                continue
+             device_mesh = sharded_param.device_mesh
+             full_tensor = torch.empty(sharded_param.size(), device=device_mesh.device_type, dtype=sharded_param.dtype)
+             dist.broadcast(full_tensor, src=0, group=dist.group.WORLD)

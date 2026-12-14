@@ -1,0 +1,29 @@
+diff --git a/slime/backends/sglang_utils/engine_group.py b/slime/backends/sglang_utils/engine_group.py
+--- a/slime/backends/sglang_utils/engine_group.py
++++ b/slime/backends/sglang_utils/engine_group.py
+@@ -492,6 +492,25 @@
+ ):
+     """Allocate rank-local SGLang and distributed-init ports for one group."""
+     gpus_per_engine = num_gpus_per_engine or args.rollout_num_gpus_per_engine
++    if gpus_per_engine <= args.num_gpus_per_node:
++        # Ray can place a partial set of engines on either host. Discover the
++        # actual host for each actor and reserve non-overlapping blocks.
++        ports = {}
++        cursor = base_port
++        for rank, engine in rollout_engines:
++            block_size = 33 + args.sglang_dp_size + int(worker_type == "prefill")
++            host, port = ray.get(
++                engine._get_current_node_ip_and_free_port.remote(start_port=cursor, consecutive=block_size)
++            )
++            row = {"host": host, "port": port, "nccl_port": port + 1}
++            if worker_type == "prefill":
++                row["disaggregation_bootstrap_port"] = port + 2
++            row["dist_init_addr"] = f"{host}:{port + 2 + int(worker_type == 'prefill')}"
++            ports[rank] = row
++            cursor = port + block_size
++            logger.info(f"Ports for engine {rank}: {row}")
++        return ports, {0: cursor}
++
+     num_engines_per_node = max(1, args.num_gpus_per_node // gpus_per_engine)
+     addr_and_ports: dict[int, dict] = {}
+     node_port_cursor: dict[int, int] = {}

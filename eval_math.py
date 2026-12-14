@@ -13,11 +13,17 @@ N_SAMPLES = 8
 EXTRACTION = [LatexExtractionConfig(), ExprExtractionConfig()]
 
 
-def benchmarks(root):
-    math500 = [json.loads(line) for line in (root / "math500.jsonl").read_text().splitlines()]
-    aime = pq.read_table(root / "aime2026.parquet").to_pylist()
-    assert len(math500) == 500 and len(aime) == 30, (len(math500), len(aime))
-    return {"MATH-500": math500, "AIME-2026": aime}
+def benchmarks(root, selected=None):
+    result = {}
+    if selected in (None, "MATH-500"):
+        math500 = [json.loads(line) for line in (root / "math500.jsonl").read_text().splitlines()]
+        assert len(math500) == 500, len(math500)
+        result["MATH-500"] = math500
+    if selected in (None, "AIME-2026"):
+        aime = pq.read_table(root / "aime2026.parquet").to_pylist()
+        assert len(aime) == 30, len(aime)
+        result["AIME-2026"] = aime
+    return result
 
 
 def score(answer, response, family):
@@ -52,13 +58,20 @@ def main():
     parser.add_argument("--limit", type=int, help="Only for a smoke run")
     parser.add_argument("--benchmark", choices=["MATH-500", "AIME-2026", "GSM8K-test"])
     parser.add_argument("--n-samples", type=int, default=N_SAMPLES)
+    parser.add_argument("--greedy", action="store_true", help="Use greedy decoding with one answer per question")
+    parser.add_argument("--batch-size", type=int, help="Limit concurrent evaluation sequences")
     parser.add_argument("--max-tokens", type=int, default=MAX_TOKENS)
     parser.add_argument("--shard-index", type=int, default=0)
     parser.add_argument("--shards", type=int, default=1)
     parser.add_argument("--enforce-eager", action="store_true")
+    parser.add_argument("--attention-backend", help="override the vLLM attention backend")
     args = parser.parse_args()
     if not (0 <= args.shard_index < args.shards and args.n_samples > 0 and args.max_tokens > 0):
         parser.error("Invalid sampling or shard configuration")
+    if args.greedy and args.n_samples != 1:
+        parser.error("--greedy requires --n-samples 1")
+    if args.batch_size is not None and args.batch_size <= 0:
+        parser.error("--batch-size must be positive")
 
     import torch
     if args.device == "npu":
@@ -86,7 +99,7 @@ def main():
         assert len(rows) in (16, 64)
         datasets = {"GSM8K-test": rows}
     else:
-        datasets = benchmarks(args.data)
+        datasets = benchmarks(args.data, args.benchmark)
     if args.gsm8k_test and not args.gsm8k_subset:
         datasets["GSM8K-test"] = pq.read_table(args.gsm8k_test).to_pylist()
         assert len(datasets["GSM8K-test"]) == 1319
@@ -94,15 +107,23 @@ def main():
         parser.error("--benchmark GSM8K-test requires --gsm8k-test or --gsm8k-subset")
     if args.benchmark:
         datasets = {args.benchmark: datasets[args.benchmark]}
+    if args.batch_size is not None:
+        engine_kwargs["max_num_seqs"] = args.batch_size
+    if args.attention_backend:
+        engine_kwargs["attention_backend"] = args.attention_backend
+    modality_limits = {"image": 0, "video": 0}
+    if args.family == "gemma":
+        modality_limits["audio"] = 0
     llm = LLM(model=args.model, tokenizer=args.tokenizer, dtype="bfloat16",
               max_model_len=args.max_tokens + 2048, gpu_memory_utilization=args.memory_fraction,
               enforce_eager=args.enforce_eager,
               tensor_parallel_size=args.tensor_parallel_size,
               trust_remote_code=args.family == "intern",
-              limit_mm_per_prompt={"image": 0, "video": 0}, generation_config="vllm",
+              limit_mm_per_prompt=modality_limits, generation_config="vllm",
               **engine_kwargs)
-    sampling = SamplingParams(n=args.n_samples, max_tokens=args.max_tokens, temperature=0.7,
-                              top_p=0.95, seed=427, skip_special_tokens=args.family not in {"gpt-oss", "gemma"})
+    temperature, top_p = (0.0, 1.0) if args.greedy else (0.7, 0.95)
+    sampling = SamplingParams(n=args.n_samples, max_tokens=args.max_tokens, temperature=temperature,
+                              top_p=top_p, seed=427, skip_special_tokens=args.family not in {"gpt-oss", "gemma"})
     args.out.mkdir(parents=True, exist_ok=True)
     results = {}
     for name, data in datasets.items():
@@ -132,7 +153,8 @@ def main():
                          "generated_tokens": generated_tokens, "problems": len(data)}
     summary = {"model": args.model, "tokenizer": args.tokenizer, "smoke": args.limit is not None,
                "family": args.family, "tensor_parallel_size": args.tensor_parallel_size,
-               "max_new_tokens": args.max_tokens, "n_samples": args.n_samples, "temperature": 0.7, "top_p": 0.95,
+               "max_new_tokens": args.max_tokens, "n_samples": args.n_samples, "temperature": temperature, "top_p": top_p,
+               "batch_size": args.batch_size, "attention_backend": args.attention_backend,
                "gpu": device_name, "results": results}
     temp = args.out / "summary.json.tmp"
     temp.write_text(json.dumps(summary, indent=2) + "\n")

@@ -21,7 +21,7 @@ def evaluate(args):
         dtype="bfloat16",
         context_length=10240,
         mem_fraction_static=0.78,
-        max_running_requests=128,
+        max_running_requests=args.batch_size or 128,
         random_seed=427,
         sampling_defaults="openai",
     )
@@ -31,10 +31,11 @@ def evaluate(args):
         assert len(rows) in (16, 64)
         datasets = {"GSM8K-test": rows}
     else:
-        datasets = {
-            "MATH-500": [json.loads(line) for line in (args.data / "math500.jsonl").read_text().splitlines()],
-            "AIME-2026": pq.read_table(args.data / "aime2026.parquet").to_pylist(),
-        }
+        datasets = {}
+        if args.benchmark in (None, "MATH-500"):
+            datasets["MATH-500"] = [json.loads(line) for line in (args.data / "math500.jsonl").read_text().splitlines()]
+        if args.benchmark in (None, "AIME-2026"):
+            datasets["AIME-2026"] = pq.read_table(args.data / "aime2026.parquet").to_pylist()
     results = {}
     try:
         for name, rows in datasets.items():
@@ -46,8 +47,9 @@ def evaluate(args):
                     dialog, tokenize=True, return_dict=False, add_generation_prompt=True, enable_thinking=True
                 )
                 assert all(isinstance(token, int) for token in tokens) and len(tokens) <= 2048
-                ids.extend([tokens] * 8)
-            parameters = {"temperature": 0.7, "top_p": 0.95, "max_new_tokens": 8192}
+                ids.extend([tokens] * args.n_samples)
+            temperature, top_p = (0.0, 1.0) if args.greedy else (0.7, 0.95)
+            parameters = {"temperature": temperature, "top_p": top_p, "max_new_tokens": 8192}
             if args.family == "gemma":
                 parameters["skip_special_tokens"] = False
             outputs = engine.generate(input_ids=ids, sampling_params=parameters)
@@ -58,7 +60,7 @@ def evaluate(args):
             with temporary.open("w") as stream:
                 for i, row in enumerate(rows):
                     gold = parse(str(row["answer"]), extraction_config=extraction)
-                    for result in outputs[i * 8:(i + 1) * 8]:
+                    for result in outputs[i * args.n_samples:(i + 1) * args.n_samples]:
                         text = result["text"]
                         reason = result["meta_info"]["finish_reason"]["type"]
                         if args.family == "gemma":
@@ -76,13 +78,16 @@ def evaluate(args):
                                                  "correct": passed, "finish_reason": reason}) + "\n")
             temporary.replace(args.out / (name + ".jsonl"))
             results[name] = {"problems": len(rows), "completions": len(ids), "correct_completions": correct,
-                             "length_capped": capped, "generated_tokens": generated, "avg_at_8": correct / len(ids)}
+                             "length_capped": capped, "generated_tokens": generated,
+                             f"avg_at_{args.n_samples}": correct / len(ids)}
             print(name, results[name], flush=True)
     finally:
         engine.shutdown()
     tmp = args.out / "summary.json.tmp"
     tmp.write_text(json.dumps({"model": args.model, "engine": "sglang", "max_new_tokens": 8192,
-                               "n_samples": 8, "results": results}, indent=2) + "\n")
+                               "n_samples": args.n_samples, "temperature": 0.0 if args.greedy else 0.7,
+                               "top_p": 1.0 if args.greedy else 0.95, "batch_size": args.batch_size,
+                               "results": results}, indent=2) + "\n")
     tmp.replace(args.out / "summary.json")
 
 
@@ -92,7 +97,16 @@ if __name__ == "__main__":
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--data", type=Path, required=True)
     parser.add_argument("--gsm8k-subset", type=Path)
+    parser.add_argument("--benchmark", choices=["MATH-500", "AIME-2026"])
     parser.add_argument("--tokenizer")
     parser.add_argument("--tp", type=int, default=2)
     parser.add_argument("--family", choices=["intern", "gemma", "glm"], default="intern")
-    evaluate(parser.parse_args())
+    parser.add_argument("--n-samples", type=int, default=8)
+    parser.add_argument("--greedy", action="store_true")
+    parser.add_argument("--batch-size", type=int)
+    args = parser.parse_args()
+    if args.n_samples <= 0 or (args.greedy and args.n_samples != 1):
+        parser.error("--n-samples must be positive, and --greedy requires --n-samples 1")
+    if args.batch_size is not None and args.batch_size <= 0:
+        parser.error("--batch-size must be positive")
+    evaluate(args)

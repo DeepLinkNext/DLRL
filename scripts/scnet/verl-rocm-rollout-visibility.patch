@@ -1,0 +1,17 @@
+--- a/verl/workers/rollout/vllm_rollout/vllm_async_server.py
++++ b/verl/workers/rollout/vllm_rollout/vllm_async_server.py
+@@ -122,7 +122,13 @@
+         self._pd_prefill_engine_id: Optional[str] = None
+         self._pd_peer_idx: int = 0
+ 
+-        os.environ[get_visible_devices_keyword()] = cuda_visible_devices
++        visibility_key = get_visible_devices_keyword()
++        if visibility_key in {"HIP_VISIBLE_DEVICES", "CUDA_VISIBLE_DEVICES"}:
++            # The driver inherits the Slurm-wide HIP mask. The rollout server
++            # spawns vLLM workers for only this replica's assigned devices.
++            for other_key in {"HIP_VISIBLE_DEVICES", "CUDA_VISIBLE_DEVICES"} - {visibility_key}:
++                os.environ.pop(other_key, None)
++        os.environ[visibility_key] = cuda_visible_devices
+         os.environ["VERL_REPLICA_RANK"] = str(replica_rank)
+         # Forward the Ray job id into the vLLM worker subprocess so the
+         # colocated weight-transfer IPC socket path is unique per Ray job.

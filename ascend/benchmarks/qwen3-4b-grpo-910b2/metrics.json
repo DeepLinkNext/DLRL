@@ -1,0 +1,65 @@
+{
+  "job": "dlrl-910b2-qwen3-4b-grpo-mfu-r3",
+  "model": "Qwen/Qwen3-4B",
+  "model_revision": "1cfa9a7208912126459214e8b04321603b3df60c",
+  "algorithm": "GRPO",
+  "device": "Ascend910B2",
+  "devices": 8,
+  "peak_tflops_per_device": 354.0,
+  "warmup_steps": 1,
+  "post_warmup_median_actor_mfu": 0.24335881565844866,
+  "steps": [
+    {
+      "step": 1,
+      "perf/mfu/actor": 0.17453960967924503,
+      "actor/pg_loss": 0.015963914804160595,
+      "actor/grad_norm": 0.1615869402885437,
+      "perf/total_num_tokens": 200356,
+      "response_length/mean": 1488.8125,
+      "timing_s/update_actor": 12.027300648391247,
+      "timing_s/gen": 279.6686303745955,
+      "timing_s/step": 326.61145690176636,
+      "actor/perf/max_memory_allocated_gb": 13.82756757736206,
+      "actor/perf/max_memory_reserved_gb": 23.376953125
+    },
+    {
+      "step": 2,
+      "perf/mfu/actor": 0.23527623279797721,
+      "actor/pg_loss": 0.033830639091320336,
+      "actor/grad_norm": 0.25455960631370544,
+      "perf/total_num_tokens": 222587,
+      "response_length/mean": 1655.8359375,
+      "timing_s/update_actor": 9.940469610504806,
+      "timing_s/gen": 256.8644447969273,
+      "timing_s/step": 276.5291559547186,
+      "actor/perf/max_memory_allocated_gb": 19.016348838806152,
+      "actor/perf/max_memory_reserved_gb": 27.537109375
+    },
+    {
+      "step": 3,
+      "perf/mfu/actor": 0.24335881565844866,
+      "actor/pg_loss": 0.01817978371400386,
+      "actor/grad_norm": 0.2261730134487152,
+      "perf/total_num_tokens": 215825,
+      "response_length/mean": 1600.4765625,
+      "timing_s/update_actor": 9.333725641481578,
+      "timing_s/gen": 256.8800612539053,
+      "timing_s/step": 276.97595241386443,
+      "actor/perf/max_memory_allocated_gb": 19.016348838806152,
+      "actor/perf/max_memory_reserved_gb": 29.685546875
+    },
+    {
+      "step": 4,
+      "perf/mfu/actor": 0.2540436500274467,
+      "actor/pg_loss": 0.025849462021142244,
+      "actor/grad_norm": 0.207960307598114,
+      "perf/total_num_tokens": 212703,
+      "response_length/mean": 1582.0234375,
+      "timing_s/update_actor": 9.293836162425578,
+      "timing_s/gen": 257.0021747769788,
+      "timing_s/step": 275.9512088149786,
+      "actor/perf/max_memory_allocated_gb": 19.016348838806152,
+      "actor/perf/max_memory_reserved_gb": 29.685546875
+    }
+  ]
+}

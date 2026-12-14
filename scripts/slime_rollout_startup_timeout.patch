@@ -1,0 +1,47 @@
+diff --git a/slime/backends/sglang_utils/sglang_engine.py b/slime/backends/sglang_utils/sglang_engine.py
+--- a/slime/backends/sglang_utils/sglang_engine.py
++++ b/slime/backends/sglang_utils/sglang_engine.py
+@@ -114,12 +114,13 @@
+         "Authorization": f"Bearer {api_key}",
+     }
+ 
++    deadline = time.monotonic() + 900
+     with requests.Session() as session:
+-        while True:
++        while time.monotonic() < deadline:
+             try:
+                 response = session.get(f"{base_url}/health_generate", headers=headers, timeout=5)
+                 if response.status_code == 200:
+-                    break
++                    return
+             except requests.RequestException:
+                 pass
+ 
+@@ -127,6 +128,7 @@
+                 raise Exception("Server process terminated unexpectedly.")
+ 
+             time.sleep(2)
++    raise TimeoutError(f"SGLang startup timed out at {base_url}")
+ 
+ 
+ class SGLangEngine(RayActor):
+@@ -253,6 +255,7 @@
+             response = requests.post(
+                 f"http://{self.router_ip}:{self.router_port}/workers",
+                 json=payload,
++                timeout=(10, 180),
+             )
+             response.raise_for_status()
+ 
+diff --git a/slime/ray/serving.py b/slime/ray/serving.py
+--- a/slime/ray/serving.py
++++ b/slime/ray/serving.py
+@@ -67,7 +67,7 @@
+                 self.router_processes = [
+                     process for process in multiprocessing.active_children() if process.pid not in existing_children
+                 ]
+-            ray.get(handles)
++            ray.get(handles, timeout=1200)
+             self.lock = Lock.options(num_cpus=0, num_gpus=0).remote()
+         except BaseException:
+             try:

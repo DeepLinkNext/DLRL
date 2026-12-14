@@ -51,7 +51,7 @@ class StepCapture:
         self.totals[2].add_(loss.detach().float())
         self.totals[3].add_(1)
 
-    def finish(self, directory, step, scope, group=None):
+    def finish(self, directory, step, scope, group=None, loss_metadata=None):
         if dist.is_initialized():
             dist.all_reduce(self.totals, group=group)
         if not self.writer:
@@ -64,7 +64,9 @@ class StepCapture:
             "target_scope": scope, "temperature": 1.0,
         })
         if loss_count:
-            write_metric(directory, "loss", step, {"loss": loss / loss_count, "metric": "trl/dpo_loss"})
+            write_metric(directory, "loss", step, {
+                "loss": loss / loss_count, "metric": "trl/dpo_loss", **(loss_metadata or {}),
+            })
         path = Path(directory) / "training-logits" / f"step-{step}.pt"
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_suffix(".tmp")
@@ -73,7 +75,9 @@ class StepCapture:
 
 
 def update_verl(actor, data, step, directory):
-    capture = StepCapture(torch.device("npu", torch.npu.current_device()))
+    from verl.utils.device import get_device_id, get_device_name
+
+    capture = StepCapture(torch.device(get_device_name(), get_device_id()))
     token = _active.set(capture)
     try:
         result = actor.train_mini_batch(data=data)
@@ -111,9 +115,20 @@ def record_verl_logits(logits, batch):
 def record_verl_loss(directory, step, metrics):
     if "actor/loss" not in metrics or "actor/grad_norm" not in metrics:
         raise ValueError(f"verl step {step} has no optimizer loss or gradient norm")
+    mfu = float(metrics.get("perf/mfu/actor") or 0)
     write_metric(directory, "loss", step, {
         "loss": float(metrics["actor/loss"]), "metric": "actor/loss",
         "policy_gradient_loss": float(metrics["actor/pg_loss"]),
         "gradient_norm": float(metrics["actor/grad_norm"]),
         "learning_rate": float(metrics["actor/lr"]),
+        "actor_mfu": mfu if mfu > 0 else None,
+        "mfu_source": "verl perf/mfu/actor",
+        **({"mfu_unavailable_reason": "verl actor MFU absent or zero"}
+           if not mfu > 0 else {}),
+        **{name: float(metrics[key]) for name, key in {
+            "step_seconds": "timing_s/step",
+            "rollout_seconds": "timing_s/gen", "actor_seconds": "timing_s/update_actor",
+            "throughput_toks_per_s_per_device": "perf/throughput",
+            "peak_allocated_gib": "actor/perf/max_memory_allocated_gb",
+        }.items() if key in metrics},
     })
