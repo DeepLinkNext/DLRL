@@ -1,5 +1,7 @@
 # Qwen3-4B + GRPO 在 910B2 上的 Actor MFU
 
+[DLRL 首页](../../../README.md) · [启动指南](../../../scripts/README.md) · [文档索引](../../../docs/README.md)
+
 2026-11-29 在 `vc-ams-deepseek` 的 `llm-test` 命名空间运行作业 `dlrl-910b2-qwen3-4b-grpo-mfu-r3`。单节点 8 张昇腾 910B2 完成 4 次策略更新。第 1 步作为预热，第 2–4 步的 Actor MFU 中位数为 **24.34%**，最低 **23.53%**。
 
 ## 运行配置

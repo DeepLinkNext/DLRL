@@ -1,5 +1,7 @@
 # 华中一区 BW1000 Slurm
 
+[DLRL 首页](../../README.md) · [启动指南](../../scripts/README.md) · [文档索引](../../docs/README.md)
+
 `worker.sbatch` 调用 DLRL 的 BW1000 launcher。登录节点将镜像、依赖、代码、权重和数据准备到同一共享目录，默认 `~/dlrl-bw1000`。计算节点离线运行。
 
 环境使用海光 `vllm:0.18.1-ubuntu22.04-dtk26.04-py3.10` 镜像，保留镜像中的 DAS PyTorch 和 vLLM 二进制包。`install-deps.sh` 在登录节点安装训练依赖到独立目录。源码固定为 verl-das `91de93a`、verl `8851219`、Megatron-LM `5be9626`，并应用厂商的 `hcu_verl/patch_init.py`。

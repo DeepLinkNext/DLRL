@@ -1,5 +1,7 @@
 # DLRL 昇腾训练框架
 
+[DLRL 首页](../README.md) · [启动指南](../scripts/README.md) · [文档索引](../docs/README.md)
+
 目标是在 910B2 和 910C 上实现自己的 RL 训练循环、批处理、权重同步和指标记录。基础层复用 PyTorch、torch_npu、HCCL 和 vLLM-Ascend。verl、slime、NeMo RL 和 TRL 的现有配方提供数值与性能对照。
 
 ## 训练接口

@@ -1,0 +1,11 @@
+{
+  "ssh_host": "PJT-D",
+  "scheduler": "worker",
+  "environment": "/remote/dlrl/activate.sh",
+  "run_root": "/remote/dlrl/runs",
+  "data": "/remote/data/gsm8k-dlrl-short16-v1",
+  "pairs": "/remote/data/dpo-controlled-pairs.jsonl",
+  "devices": 8,
+  "dpo_devices": 4,
+  "checkpoints": {"qwen35-4b": "/remote/models/Qwen3.5-4B"}
+}

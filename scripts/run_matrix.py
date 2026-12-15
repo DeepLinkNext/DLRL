@@ -29,6 +29,13 @@ def combinations(args, parser):
     return list(dict.fromkeys(selected))
 
 
+def launcher(chip, model, algo):
+    script = SCRIPTS / chip / f"run_{model}_{algo}.sh"
+    if not script.is_file():
+        raise ValueError(f"Launcher missing: {script}")
+    return script
+
+
 def visible_devices(args, pairs, parser):
     config = args.config or Path.home() / ".config" / "dlrl" / "910C.json"
     settings = json.loads(config.read_text())
@@ -246,6 +253,8 @@ def main():
     parser.add_argument("--algorithms", nargs="+", choices=ALGORITHMS)
     parser.add_argument("--pair", action="append", choices=[f"{m}:{a}" for m in MODELS for a in ALGORITHMS])
     mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--list", action="store_true",
+                      help="list selected launcher paths offline without reading a profile or submitting jobs")
     mode.add_argument("--plan", action="store_true")
     mode.add_argument("--check", action="store_true")
     mode.add_argument("--submit-only", action="store_true")
@@ -296,6 +305,10 @@ def main():
             return 0
         return collect_group(args)
     pairs = combinations(args, parser)
+    if args.list:
+        for model, algo in pairs:
+            print(launcher(args.chip, model, algo).relative_to(SCRIPTS.parent))
+        return 0
     if any((args.partition, args.dpo_partition, args.ssh_host)) and args.chip != "Hopper":
         parser.error("--partition, --dpo-partition and --ssh-host apply to Hopper")
     if (args.small_gpu or args.pack_8 or args.serial_8_partition) and args.chip != "Hopper":
@@ -346,9 +359,7 @@ def main():
     manifest = {"chip": args.chip, "runs": []}
     commands = []
     for model, algo in pairs:
-        script = SCRIPTS / args.chip / f"run_{model}_{algo}.sh"
-        if not script.is_file():
-            raise ValueError(f"Launcher missing: {script}")
+        script = launcher(args.chip, model, algo)
         subdir = f"{model}_{algo}"
         if bw is not None:
             options = bw_options(bw, (model, algo), group / subdir, args.plan)

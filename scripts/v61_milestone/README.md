@@ -1,5 +1,7 @@
 # V6.1 书生 35B 联调命令
 
+[DLRL 首页](../../README.md) · [启动指南](../../scripts/README.md) · [文档索引](../../docs/README.md)
+
 本目录对应第 3.5.4 节的 Harbor 原题预检、DLTrain/DLEnv/DLEngine 工程联调、证据核查。正式五方验收由课题五发运行卡，从课题五入口提交和下载报告。拿到运行卡后，把其运行编号、Harbor 题包校验值、DLTrain 调用与权重加载证据、DLEnv 评分和 DLEngine 请求记录一起核对。
 
 ## 1. 在 Linux x86-64 验收机上预检 Harbor 原题
@@ -87,12 +89,13 @@ python3 "$R" review --directory "$OUT" --update "$OUT/update.json"
 
 ## 复跑已实测的 64 卡在线流程
 
-在 MacBook 的 DLRL 目录执行。此入口沿用之前的 veRL 一步 GRPO 配置，自己采集 pandas 51605 的 64 条轨迹并调用 DLEnv 评分。它自动部署双卡训前服务，采样、参数更新、权重校验和交接完成后再用独立的双卡服务跑训后评测。流程还会创建一个 CPU 控制 Pod，承载 DLEnv 客户端和评分桥接。训练与权重接收同时运行时需要 8 台 910B2 整机及另一对推理卡。
+在 macOS 的仓库根目录执行。此入口沿用之前的 veRL 一步 GRPO 配置，自己采集 pandas 51605 的 64 条轨迹并调用 DLEnv 评分。它自动部署双卡训前服务，采样、参数更新、权重校验和交接完成后再用独立的双卡服务跑训后评测。流程还会创建一个 CPU 控制 Pod，承载 DLEnv 客户端和评分桥接。训练与权重接收同时运行时需要 8 台 910B2 整机及另一对推理卡。
 
 ```bash
-PJ=/tmp/uenv-pjlab-auth.Ui1NYS
+# 指定当前可用的 kubeconfig 和离线资源目录，kubectl 需位于 PATH 中
+: "${KUBECONFIG:?请指定单个 kubeconfig 文件}" "${UENV_ASSETS:?请指定 UEnv 资源目录}"
 RUN=online-s2-$(date +%m%d%H%M%S)
-ARGS=(--kubectl "$PJ/kubectl" --kubeconfig "$PJ/config" --run-id "$RUN")
+ARGS=(--kubeconfig "$KUBECONFIG" --uenv-assets "$UENV_ASSETS" --run-id "$RUN")
 
 python3 scripts/v61_milestone/run_online.py "${ARGS[@]}"
 caffeinate -i python3 scripts/v61_milestone/run_online.py "${ARGS[@]}" --submit

@@ -9,3 +9,8 @@ __pycache__/
 /dlrl-results/
 *.safetensors
 *.whl
+
+# Local profiles and integration artifacts
+/configs/local/
+/v61-runs/
+/v61-harbor/

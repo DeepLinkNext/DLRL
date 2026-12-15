@@ -1,0 +1,6 @@
+{
+  "data": "/worker/data/gsm8k-dlrl-short16-v1",
+  "pairs": "/worker/data/dpo-controlled-pairs.jsonl",
+  "verl_das": "/worker/verl-das",
+  "checkpoints": {"qwen35-4b": "/worker/models/Qwen3.5-4B"}
+}

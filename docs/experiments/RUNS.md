@@ -1,5 +1,7 @@
 # DLRL Hopper 基线记录
 
+[DLRL 首页](../../README.md) · [启动指南](../../scripts/README.md) · [文档索引](../../docs/README.md)
+
 浦江项目目录使用 `/mnt/shared-storage-user/gpfs1-agent-rl/jitao/code/DLRL`。权重、评测和断点位于 `/mnt/shared-storage-user/gpfs1-agent-rl/jitao/ckpts/DLRL`。
 
 ## 2026-11-18 首批作业
@@ -540,4 +542,4 @@ Qwen3.5-4B + GRPO 的单卡试跑在首次 Adam 更新初始化优化器状态�
 
 ## 11-29 910B2 Qwen3-4B + GRPO Actor MFU
 
-`dlrl-910b2-qwen3-4b-grpo-mfu-r3` 在单节点 8 张昇腾 910B2 上完成 4 步 GRPO。第 1 步预热为 17.45%，第 2–4 步分别为 23.53%、24.34%、25.40%，预热后中位数为 **24.34%**。训练进度达到 4/4 后运行时退出清理卡住，保存指标后释放了全部 8 卡。配置、提交命令与逐步指标见 [910B2 Qwen3-4B GRPO 基准](ascend/benchmarks/qwen3-4b-grpo-910b2/README.md)。
+`dlrl-910b2-qwen3-4b-grpo-mfu-r3` 在单节点 8 张昇腾 910B2 上完成 4 步 GRPO。第 1 步预热为 17.45%，第 2–4 步分别为 23.53%、24.34%、25.40%，预热后中位数为 **24.34%**。训练进度达到 4/4 后运行时退出清理卡住，保存指标后释放了全部 8 卡。配置、提交命令与逐步指标见 [910B2 Qwen3-4B GRPO 基准](../../ascend/benchmarks/qwen3-4b-grpo-910b2/README.md)。

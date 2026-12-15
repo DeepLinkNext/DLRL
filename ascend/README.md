@@ -1,5 +1,7 @@
 # DLRL on Ascend 910B2 and 910C
 
+[DLRL 首页](../README.md) · [启动指南](../scripts/README.md) · [文档索引](../docs/README.md)
+
 DLRL reuses its frozen GSM8K inputs and reward function on Ascend. The online path targets **verl 0.9.1, FSDP2, synchronous V1 rollout, and vLLM-Ascend**. The offline path targets **TRL 0.29.0, torchrun, and FSDP2**. Use Python 3.12 and the target machine's matched CANN, torch, torch_npu, vLLM and vLLM-Ascend environment. The launcher checks the visible devices and selected vLLM platform. Local configuration checks do not verify kernel, memory, distributed, or checkpoint support on an NPU.
 
 | Model key | Starting checkpoint | Main validation item |
@@ -12,7 +14,7 @@ DLRL reuses its frozen GSM8K inputs and reward function on Ascend. The online pa
 | `gemma4-e2b-it` | Gemma 4 E2B IT | Exact E2B checkpoint, text-only execution and DAPO behavior |
 | `gpt-oss-20b` | gpt-oss-20b, verified BF16 conversion | Expert tensors, attention sinks and Harmony tokenization |
 
-Model entries are integration settings. Verify the exact model on each chip. Intern checkpoints use their local custom Python modules. GPT-OSS uses an unquantized training checkpoint; reuse the validated H200 BF16 artifact or run `python DLRL/prepare_gpt_oss_bf16.py SOURCE OUTPUT --device cpu`.
+Model entries are integration settings. Verify the exact model on each chip. Intern checkpoints use their local custom Python modules. GPT-OSS uses an unquantized training checkpoint; reuse the validated H200 BF16 artifact or run `python prepare_gpt_oss_bf16.py SOURCE OUTPUT --device cpu`.
 
 ## PJT-D environment
 
@@ -22,14 +24,14 @@ Use only Triton-Ascend 3.2.2 in the isolated environment. The regular `triton` w
 
 ## Launch
 
-Run from the workspace root. Set `MODEL` to the exact local HF checkpoint, `SPLIT` to the frozen data directory, and `RUN` to a dedicated output directory. Copy the existing `gsm8k-dlrl-short-v1` files and manifest from H200 to reuse the same bytes.
+Run from the repository root. Set `MODEL` to the exact local HF checkpoint, `SPLIT` to the frozen data directory, and `RUN` to a dedicated output directory. Copy the existing `gsm8k-dlrl-short-v1` files and manifest from H200 to reuse the same bytes.
 
 ```bash
-python DLRL/ascend/launch.py plan \
+python ascend/launch.py plan \
   --chip 910B2 --model qwen35-4b --algorithm grpo \
   --checkpoint "$MODEL" --data "$SPLIT" --out "$RUN"
 
-python DLRL/ascend/launch.py train \
+python ascend/launch.py train \
   --chip 910B2 --model qwen35-4b --algorithm grpo \
   --checkpoint "$MODEL" --data "$SPLIT" --out "$RUN"
 ```
@@ -49,20 +51,20 @@ A successful training run writes `run-config.json`, `training.done`, and `final/
 The paired evaluator uses the same fixed 64 GSM8K test questions and original tokenizer before and after training, with eight samples per question, 8K generation limit, seed 427, temperature 0.7, and top-p 0.95.
 
 ```bash
-DLRL_SUBSET_DATA="$SPLIT" bash DLRL/run_gsm8k_subset_pair.sh \
+DLRL_SUBSET_DATA="$SPLIT" bash run_gsm8k_subset_pair.sh \
   "$MODEL" "$RUN/final" "$RUN/gsm8k64" qwen ascend 1
 ```
 
-Use `qwen`, `intern`, `glm`, `gemma`, or `gpt-oss` for the evaluator's family argument. Use the same tokenization, scoring, generated length reporting, and starting weight revision when comparing with H200. The frozen 64-question historical Qwen results are in [RUNS.md](../RUNS.md#11-25-固定子集短跑). The earlier two-step H200 GRPO run used global batch 64 and a different training-pool selection protocol. To reproduce that exact run, recover its original training and dev files, data order, checkpoint revision and runtime configuration. Use the four-step profile for a new matched cross-device comparison.
+Use `qwen`, `intern`, `glm`, `gemma`, or `gpt-oss` for the evaluator's family argument. Use the same tokenization, scoring, generated length reporting, and starting weight revision when comparing with H200. The frozen 64-question historical Qwen results are in [RUNS.md](../docs/experiments/RUNS.md#11-25-固定子集短跑). The earlier two-step H200 GRPO run used global batch 64 and a different training-pool selection protocol. To reproduce that exact run, recover its original training and dev files, data order, checkpoint revision and runtime configuration. Use the four-step profile for a new matched cross-device comparison.
 
 For a token-level check, create a JSON probe containing `messages` and one fixed `response`. Run the two captures in separate processes to avoid holding both models in device memory together.
 
 ```bash
-python DLRL/ascend/parity.py capture --model qwen35-4b --checkpoint "$MODEL" \
+python ascend/parity.py capture --model qwen35-4b --checkpoint "$MODEL" \
   --probe probe.json --backend policy --output policy.json
-python DLRL/ascend/parity.py capture --model qwen35-4b --checkpoint "$MODEL" \
+python ascend/parity.py capture --model qwen35-4b --checkpoint "$MODEL" \
   --probe probe.json --backend rollout --output rollout.json
-python DLRL/ascend/parity.py compare --left policy.json --right rollout.json \
+python ascend/parity.py compare --left policy.json --right rollout.json \
   --mean-limit 0.05 --max-limit 0.25
 ```
 
@@ -77,17 +79,17 @@ For performance, compare rollout tokens/s, actor update time, peak device memory
 
 ### Full policy logits against H200
 
-Pass `--full-logits --backend policy` to `capture` and save an `.npz` file. Use `--device cuda` on H200 and `--device npu` on Ascend. Capture identical checkpoint weights and the same teacher-forced continuation. `python DLRL/ascend/parity.py compare-logits --reference h200.npz --candidate ascend.npz --limit 0.05` gates the largest per-token relative L2 error across the whole vocabulary. `--limit 0.01` applies the tighter target. Rollout token log-prob comparison remains available through `compare`.
+Pass `--full-logits --backend policy` to `capture` and save an `.npz` file. Use `--device cuda` on H200 and `--device npu` on Ascend. Capture identical checkpoint weights and the same teacher-forced continuation. `python ascend/parity.py compare-logits --reference h200.npz --candidate ascend.npz --limit 0.05` gates the largest per-token relative L2 error across the whole vocabulary. `--limit 0.01` applies the tighter target. Rollout token log-prob comparison remains available through `compare`.
 
 ### Two-step GSM8K parity
 
 Use the same starting checkpoint revision, ordered training batches, and frozen 16-question holdout on both platforms. Preserve the actor weights after updates 1 and 2. For each saved policy, run the same teacher-forced probe on all 16 questions using the original tokenizer. The probe scores the tokens of the canonical boxed answer and measures raw logits over the full vocabulary at those positions.
 
 ```bash
-python DLRL/ascend/step_parity.py capture --model qwen35-4b --device npu --step 1 \
+python ascend/step_parity.py capture --model qwen35-4b --device npu --step 1 \
   --checkpoint "$STEP1_POLICY" --tokenizer "$ORIGINAL_MODEL" \
   --test "$SPLIT/test.parquet" --manifest "$SPLIT/manifest.json" --output "$CANDIDATE/step-1.npz"
-python DLRL/ascend/step_parity.py compare --reference "$H200" --candidate "$CANDIDATE" --limit 0.05
+python ascend/step_parity.py compare --reference "$H200" --candidate "$CANDIDATE" --limit 0.05
 ```
 
 Capture steps 1 and 2 on H200 with `--device cuda` and on Ascend with `--device npu`. Both steps must pass the relative error limit for mean answer-token cross-entropy and the mean per-token relative L2 across full-vocabulary logits. The report also includes P95 and maximum per-token error. Use `--logits-reduction max` to gate on the maximum. The comparison verifies ordered token IDs and the frozen test file digest. Answer-token cross-entropy is a teacher-forced measurement. The GRPO policy loss and generated GSM8K accuracy are separate metrics.
